@@ -6,7 +6,12 @@
 
 use super::{compat_app, listener::TestServer, run_cases, salvo_app, slot_and_ledger};
 
-/// Five envelope rows plus the native plain-text contrast.
+/// Eleven envelope rows plus the native plain-text contrast. Every row is
+/// green on this branch: the transcribe 415 and catalog-search 400 rows are
+/// covered by the wave34 M1 handler-level envelope conversion; the job
+/// cancel/delete 404 and generation/tools-mount bad-JSON rows are covered by
+/// the wave31 error-envelope conversion (the tools-mount row carries the
+/// fizgig handler code `fizgig_request_invalid`, not null).
 const FIXTURE: &str = include_str!("../fixtures/compat/error-envelope.json");
 
 /// Every representative row answers with the envelope, `error.type`,

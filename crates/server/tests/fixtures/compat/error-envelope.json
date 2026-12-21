@@ -97,6 +97,106 @@
       }
     },
     {
+      "name": "unknown job cancel: 404 invalid_request_error envelope",
+      "request": {
+        "method": "POST",
+        "path": "/v1/jobs/01ARZ3NDEKTSV4RRFFQ69G5FAV/cancel"
+      },
+      "expect": {
+        "status": 404,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unknown job id \"01ARZ3NDEKTSV4RRFFQ69G5FAV\"",
+          "/error/type": "invalid_request_error",
+          "/error/code": null,
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "unknown job delete: 404 invalid_request_error envelope",
+      "request": {
+        "method": "DELETE",
+        "path": "/v1/jobs/01ARZ3NDEKTSV4RRFFQ69G5FAV"
+      },
+      "expect": {
+        "status": 404,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unknown job id \"01ARZ3NDEKTSV4RRFFQ69G5FAV\"",
+          "/error/type": "invalid_request_error",
+          "/error/code": null,
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "generation mount bad JSON: 400 invalid_request_error envelope",
+      "request": {
+        "method": "POST",
+        "path": "/v1/synthesize"
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/type": "invalid_request_error",
+          "/error/code": null,
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "tools mount bad JSON: 400 invalid_request_error envelope",
+      "request": {
+        "method": "POST",
+        "path": "/v1/fizgig/train"
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/type": "invalid_request_error",
+          "/error/code": "fizgig_request_invalid",
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "transcribe unsupported content-type: 415 server_error envelope",
+      "request": {
+        "method": "POST",
+        "path": "/v1/transcribe"
+      },
+      "expect": {
+        "status": 415,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "unsupported content-type \"\"; use audio/wav or audio/pcm-s16le",
+          "/error/type": "server_error",
+          "/error/code": null,
+          "/error/param": null
+        }
+      }
+    },
+    {
+      "name": "catalog search empty query: 400 invalid_request_error envelope",
+      "request": {
+        "method": "GET",
+        "path": "/v1/model-catalog/search?q=%20%20"
+      },
+      "expect": {
+        "status": 400,
+        "content_type_prefix": "application/json",
+        "equals": {
+          "/error/message": "model_catalog_bad_request: query must not be empty",
+          "/error/type": "invalid_request_error",
+          "/error/code": null,
+          "/error/param": null
+        }
+      }
+    },
+    {
       "name": "native chat unknown model: 400 plain text, no envelope",
       "request": {
         "method": "POST",

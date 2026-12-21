@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use salvo::http::StatusCode;
 use serde::Deserialize;
 
-use super::openai_constraints::json_response;
+use super::openai_constraints::{json_response, openai_error_response};
 use honkbox_api_types::{
     CatalogSource, DownloadKind, DownloadRequest, ModelCatalogSearchCapability,
     ModelCatalogSearchResponse, RemoteCatalogDownloadRef, RemoteCatalogFile, RemoteCatalogModel,
@@ -587,10 +587,10 @@ pub(crate) async fn get_model_catalog_search(raw_query: Option<&str>) -> salvo::
     let outcome = parse_search_params(raw_query)
         .map(|(q, _source, limit)| (q, limit.unwrap_or(DEFAULT_LIMIT)));
     match outcome {
-        Err(err) => text_response(err.status(), err.to_string()),
+        Err(err) => openai_error_response(err.status(), err.to_string(), None),
         Ok((q, limit)) => match search_models(HF_API_BASE, &q, limit).await {
             Ok(page) => json_response(StatusCode::OK, page),
-            Err(err) => text_response(err.status(), err.to_string()),
+            Err(err) => openai_error_response(err.status(), err.to_string(), None),
         },
     }
 }
@@ -616,24 +616,17 @@ pub(crate) async fn get_remote_catalog_model(source: &str, model_id: &str) -> sa
     let source = match source {
         "hf" => CatalogSource::Hf,
         other => {
-            return text_response(
+            return openai_error_response(
                 StatusCode::BAD_REQUEST,
                 format!("model_catalog_bad_request: source {other:?} is not implemented"),
+                None,
             );
         }
     };
     match get_model_detail(HF_API_BASE, source, model_id).await {
         Ok(model) => json_response(StatusCode::OK, model),
-        Err(err) => text_response(err.status(), err.to_string()),
+        Err(err) => openai_error_response(err.status(), err.to_string(), None),
     }
-}
-
-/// Plain-text error body with the legacy status/message shape.
-fn text_response(status: StatusCode, message: String) -> salvo::Response {
-    let mut response = salvo::Response::new();
-    response.status_code(status);
-    response.render(salvo::prelude::Text::Plain(message));
-    response
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@
 //! can stop anything: image generations abort BETWEEN images (409
 //! `job_cancelled`), a cancel that lands DURING a render interrupts the
 //! engine mid-sampling through the pipeline seam (`SdError::Cancelled` →
-//! the same 409, naming the interrupted image), and unknown ids are a
-//! plain 404.
+//! the same 409, naming the interrupted image), and unknown ids are an
+//! envelope 404 (message keeps the `unknown job id` text).
 
 // No lib target on this binary crate, so include the modules directly.
 #[allow(dead_code)]
@@ -342,7 +342,8 @@ async fn multi_image_cancel_aborts_between_images() {
     // The registry entry is gone once the request ended.
     let listed = jobs_list(app.clone()).await;
     assert_eq!(listed["data"].as_array().unwrap().len(), 0);
-    // Cancelling the finished id is now a plain 404.
+    // Cancelling the finished id is now an envelope 404 (message keeps the
+    // `unknown job id` text).
     let (status, _, body) = cancel_job(app, &id).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
@@ -353,8 +354,8 @@ async fn multi_image_cancel_aborts_between_images() {
 /// render — a double that honors the cancel flag mid-flight exactly like
 /// the real sd.cpp backend does via `sd_cancel_generation` — answers the
 /// 409 `job_cancelled` envelope naming the interrupted image. No image is
-/// produced, the registry entry is gone afterwards, and the spent id is a
-/// plain 404.
+/// produced, the registry entry is gone afterwards, and the spent id is an
+/// envelope 404 (message keeps the `unknown job id` text).
 #[tokio::test]
 async fn single_image_cancel_interrupts_mid_generation() {
     let _slot = SLOT_LOCK.lock().await;
@@ -480,7 +481,8 @@ async fn delete_job_alias_cancels_in_flight() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
-/// DELETE on an unknown id is the same plain 404 as the cancel endpoint.
+/// DELETE on an unknown id is the same envelope 404 as the cancel endpoint
+/// (message keeps the `unknown job id` text).
 #[tokio::test]
 async fn delete_unknown_job_is_404() {
     let _slot = SLOT_LOCK.lock().await;

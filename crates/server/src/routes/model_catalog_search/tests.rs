@@ -405,3 +405,50 @@ fn lru_evicts_beyond_the_cap() {
     assert!(cache.get("key-1", now).is_none(), "LRU entry evicted");
     assert_eq!(cache.map.len(), CATALOG_METADATA_MAX_ENTRIES);
 }
+
+// --- error envelope (wave34 M1) ---
+
+/// Assert the response is the `OpenAI` error envelope: JSON content type and
+/// the parsed `error.type` for the status class (`400` →
+/// `invalid_request_error`); message and status preserved.
+fn assert_error_envelope(response: salvo::Response, status: StatusCode, message: &str) {
+    assert_eq!(response.status_code, Some(status));
+    assert_eq!(
+        response
+            .headers
+            .get(salvo::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json"),
+        "error responses must be the JSON envelope"
+    );
+    let bytes = match response.body {
+        salvo::http::ResBody::Once(bytes) => bytes,
+        body => panic!("unexpected error body {body:?}"),
+    };
+    let parsed: serde_json::Value = serde_json::from_slice(&bytes).expect("error envelope parses");
+    assert_eq!(parsed["error"]["message"], message);
+    assert_eq!(parsed["error"]["type"], "invalid_request_error");
+    assert_eq!(parsed["error"]["param"], serde_json::Value::Null);
+    assert_eq!(parsed["error"]["code"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn search_rejects_empty_query_with_the_envelope() {
+    // Fails at param parsing, before any provider call: no network, no GPU.
+    let response = get_model_catalog_search(Some("q=%20%20&limit=3")).await;
+    assert_error_envelope(
+        response,
+        StatusCode::BAD_REQUEST,
+        "model_catalog_bad_request: query must not be empty",
+    );
+}
+
+#[tokio::test]
+async fn detail_rejects_unknown_source_with_the_envelope() {
+    let response = get_remote_catalog_model("fizgig", "org/first-model").await;
+    assert_error_envelope(
+        response,
+        StatusCode::BAD_REQUEST,
+        "model_catalog_bad_request: source \"fizgig\" is not implemented",
+    );
+}

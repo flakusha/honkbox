@@ -16,7 +16,9 @@ use salvo::http::{HeaderMap, StatusCode, header};
 use salvo::prelude::Response;
 use serde::Deserialize;
 
-use super::audio_multipart::{bytes_response, json_response, with_bundle_id, with_job_id};
+use super::audio_multipart::{
+    bytes_response, json_response, openai_error, with_bundle_id, with_job_id,
+};
 use super::chat_prep::{admit_then_register, clamp_ttl_seconds};
 // The multipart helpers now live in `audio_multipart`; re-exported so the
 // sibling `audio_transcriptions` routes keep a single import path.
@@ -55,12 +57,16 @@ pub(crate) async fn post_transcribe(
 ) -> Response {
     match transcribe(config, query, headers, body).await {
         Ok(response) => response,
-        Err((status, message)) => {
-            bytes_response(status, "text/plain; charset=utf-8", message.into_bytes())
-        }
+        Err(err) => error_response(err),
     }
 }
 
+/// Render a handler error tuple as the `OpenAI` error envelope
+/// (`application/json`; the wire status code and message are unchanged from
+/// the previous `text/plain` rendering).
+fn error_response((status, message): (StatusCode, String)) -> Response {
+    openai_error(status, message, None)
+}
 /// Content-type dispatch for `/v1/transcribe` (`audio/wav` -> `decode_wav`,
 /// `audio/pcm-s16le` -> raw LE bytes + required `?sample_rate=`). Sync so it
 /// can run on the blocking pool.
@@ -207,9 +213,7 @@ pub(super) fn status_from(code: u16) -> StatusCode {
 pub(crate) async fn post_synthesize(config: AppConfig, req: SynthesizeRequest) -> Response {
     match synthesize(config, req).await {
         Ok(response) => response,
-        Err((status, message)) => {
-            bytes_response(status, "text/plain; charset=utf-8", message.into_bytes())
-        }
+        Err(err) => error_response(err),
     }
 }
 
@@ -436,4 +440,43 @@ pub(super) async fn run_synthesis(
             format!("synthesize task failed: {err}"),
         )
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn envelope_bytes(response: Response) -> Value {
+        assert_eq!(
+            response
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json"),
+            "error envelope must be JSON"
+        );
+        let bytes = match response.body {
+            salvo::http::ResBody::Once(bytes) => bytes,
+            body => panic!("unexpected error body {body:?}"),
+        };
+        serde_json::from_slice(&bytes).expect("error envelope parses")
+    }
+
+    /// The handler error render path emits the `OpenAI` envelope: JSON
+    /// content type, message preserved, `error.type` per status class, and
+    /// `param`/`code` unset (wave34 M1).
+    #[test]
+    fn handler_errors_render_the_openai_envelope() {
+        for (status, expected_type) in [
+            (StatusCode::BAD_REQUEST, "invalid_request_error"),
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, "server_error"),
+        ] {
+            let body = envelope_bytes(error_response((status, "audio decode failed".to_owned())));
+            assert_eq!(body["error"]["message"], "audio decode failed");
+            assert_eq!(body["error"]["type"], expected_type);
+            assert_eq!(body["error"]["param"], serde_json::Value::Null);
+            assert_eq!(body["error"]["code"], serde_json::Value::Null);
+        }
+    }
 }
