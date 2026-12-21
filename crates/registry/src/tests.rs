@@ -956,3 +956,103 @@ fn header_ladder_groups_gguf_and_projectors() {
         other => panic!("expected gguf metadata, got {other:?}"),
     }
 }
+
+/// Two same-kind roots holding the same relative path produce equal slugs
+/// (`slug_category` is root-relative only). The scan keeps exactly one entry
+/// — the first-configured root's file — deterministically across repeated
+/// calls, instead of letting `db::upsert_entries` resolve the collision
+/// last-write-wins (`TASK-registry-slug-collision-honesty`).
+#[test]
+fn scan_keeps_first_root_on_same_kind_slug_collision() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-slug-collision-test-{}",
+            std::process::id()
+        ));
+    let _ = std::fs::remove_dir_all(&base);
+    let first = base.join("llm-first");
+    let second = base.join("llm-second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(first.join("m.gguf"), b"first").unwrap();
+    std::fs::write(second.join("m.gguf"), b"second-with-more-bytes").unwrap();
+    let roots = ModelRoots {
+        llm_dirs: vec![first.clone(), second.clone()],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let found = scan_roots(&roots);
+    let found_again = scan_roots(&roots);
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].slug, "llm:m.gguf");
+    assert_eq!(found[0].path, first.join("m.gguf"));
+    assert_eq!(found[0].bytes, 5);
+    assert_eq!(found, found_again, "keep-first must be deterministic");
+}
+
+/// The slug is kind-prefixed, so the same relative file name under two
+/// different kinds (stt vs tts) is not a collision and both entries survive.
+#[test]
+fn scan_same_rel_name_across_kinds_is_no_collision() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "honkbox-slug-cross-kind-test-{}",
+            std::process::id()
+        ));
+    let _ = std::fs::remove_dir_all(&base);
+    let stt = base.join("stt");
+    let tts = base.join("tts");
+    std::fs::create_dir_all(&stt).unwrap();
+    std::fs::create_dir_all(&tts).unwrap();
+    std::fs::write(stt.join("m.safetensors"), b"stt").unwrap();
+    std::fs::write(tts.join("m.safetensors"), b"tts").unwrap();
+    let roots = ModelRoots {
+        llm_dirs: Vec::new(),
+        comfyui_dirs: Vec::new(),
+        stt_dirs: vec![stt],
+        tts_dirs: vec![tts],
+        ocr_dirs: Vec::new(),
+    };
+    let found = scan_roots(&roots);
+    std::fs::remove_dir_all(&base).unwrap();
+    let mut slugs: Vec<&str> = found.iter().map(|m| m.slug.as_str()).collect();
+    slugs.sort_unstable();
+    assert_eq!(
+        slugs,
+        ["stt:m.safetensors", "tts:m.safetensors"],
+        "{found:?}"
+    );
+}
+
+/// Three same-kind roots with the same relative path still collapse to one
+/// entry, and the first-configured root's file wins.
+#[test]
+fn scan_three_roots_same_slug_keep_first() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-slug-triple-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dirs = [base.join("llm-a"), base.join("llm-b"), base.join("llm-c")];
+    for (i, dir) in dirs.iter().enumerate() {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("m.gguf"), vec![b'x'; i + 1]).unwrap();
+    }
+    let roots = ModelRoots {
+        llm_dirs: dirs.to_vec(),
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    };
+    let found = scan_roots(&roots);
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].slug, "llm:m.gguf");
+    assert_eq!(found[0].path, dirs[0].join("m.gguf"));
+    assert_eq!(found[0].bytes, 1);
+}

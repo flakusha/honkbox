@@ -12,7 +12,9 @@
 //! (`hub/models--<owner>--<name>/snapshots/<sha>/…`) keep their slug but take
 //! the repo id (`<owner>/<name>`) as category.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 
 pub mod db;
@@ -96,7 +98,7 @@ pub struct ModelRoots {
 }
 
 /// One discovered model file.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FoundModel {
     /// Which kind of root this file was found under.
     pub root: RootKind,
@@ -769,7 +771,40 @@ pub fn scan_roots(roots: &ModelRoots) -> Vec<FoundModel> {
         })
         .collect();
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
-    out
+    dedupe_slugs(out)
+}
+
+/// Drop same-slug duplicates, keeping the first hit and warning once per
+/// dropped row.
+///
+/// The slug is root-relative only (`slug_category`), so two same-kind roots
+/// holding the same relative path produce equal slugs; `db::upsert_entries`
+/// keys the catalog on `slug`, so the duplicates would collapse into one row
+/// with last-write-wins semantics and no trace of the losing file. Roots are
+/// scanned in configured order and the sort above is stable, so the kept hit
+/// is always the first-configured root's file. Split-GGUF grouping runs
+/// before this: each part of a set already has a distinct slug, so a group
+/// can never straddle a slug collision here.
+fn dedupe_slugs(out: Vec<FoundModel>) -> Vec<FoundModel> {
+    let mut kept: HashMap<String, PathBuf> = HashMap::with_capacity(out.len());
+    let mut deduped = Vec::with_capacity(out.len());
+    for model in out {
+        match kept.entry(model.slug.clone()) {
+            Entry::Occupied(first) => {
+                tracing::warn!(
+                    slug = %model.slug,
+                    kept = %first.get().display(),
+                    dropped = %model.path.display(),
+                    "duplicate model slug across roots; keeping the first-configured root's file"
+                );
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(model.path.clone());
+                deduped.push(model);
+            }
+        }
+    }
+    deduped
 }
 
 /// Scan all configured roots into the unified model catalog (sorted by slug;
