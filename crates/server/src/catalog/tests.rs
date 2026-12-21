@@ -311,3 +311,34 @@ fn lineage_fields_project_onto_catalog_entry() {
         Some("https://creativecommons.org/licenses/by-nc/4.0/")
     );
 }
+
+/// The curated Muse-Glimmer row (G-L2): `muse_glimmer` family via the
+/// registry mapping, Apache-2.0 with an SPDX terms URL, and honest
+/// unknowns — no published digest, no measurement claims.
+#[test]
+fn muse_glimmer_row_is_licensed_and_undigested() {
+    let list = build(&snapshot(Vec::new()), None);
+    let glimmer = list
+        .data
+        .iter()
+        .find(|e| e.id == "muse-glimmer-30b-q4")
+        .unwrap_or_else(|| panic!("muse-glimmer-30b-q4 missing"));
+    assert_eq!(glimmer.repo, "meta-models/Muse-Glimmer-30B-GGUF");
+    assert_eq!(glimmer.file, "Muse-Glimmer-30B-Q4_K_M.gguf");
+    assert_eq!(glimmer.kind, ModelKind::Llm);
+    assert_eq!(glimmer.quant, "Q4_K_M");
+    assert_eq!(glimmer.license, "apache-2.0");
+    assert_eq!(
+        glimmer.license_url.as_deref(),
+        Some("https://spdx.org/licenses/Apache-2.0.html")
+    );
+    assert_eq!(
+        glimmer.source_url.as_deref(),
+        Some("https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF")
+    );
+    // Honesty: no digest is claimed and no measurement-backed assertion is
+    // implied (sha256 stays None; notes say text-only until the vision slice).
+    assert_eq!(glimmer.sha256, None);
+    assert!(glimmer.notes.contains("muse_glimmer"));
+    assert!(glimmer.notes.contains("text-only"));
+}

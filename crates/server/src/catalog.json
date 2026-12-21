@@ -17,6 +17,23 @@
     "notes": "1B edge chat model; snappy on CPU/iGPU, tiny VRAM slot."
   },
   {
+    "id": "muse-glimmer-30b-q4",
+    "repo": "meta-models/Muse-Glimmer-30B-GGUF",
+    "file": "Muse-Glimmer-30B-Q4_K_M.gguf",
+    "license_url": "https://spdx.org/licenses/Apache-2.0.html",
+    "territory": null,
+    "commercial_terms": "commercial",
+    "gated": false,
+    "source_url": "https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF",
+    "sha256": null,
+    "attribution_text": null,
+    "kind": "llm",
+    "quant": "Q4_K_M",
+    "license": "apache-2.0",
+    "verified_date": "2026-12",
+    "notes": "30B reasoning chat model (muse_glimmer family); text-only until the vision slice, llama.cpp path."
+  },
+  {
     "id": "llama-3.2-3b-q4",
     "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
     "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",

@@ -19,7 +19,13 @@ Resources: HF API and GitHub reads only (mind the unauth rate limit); no downloa
 ## Acceptance detail
 
 - [x] Watch note exists with dates, citations and criteria.
-- [ ] Re-checked once after the vendor bump lands.
+- [x] Re-checked once after the vendor bump lands.
+  (2026-12-20, llama-cpp-sys-4 0.12.0 bump: re-check section
+  `## Re-check (wave28 H3, 2026-12-20)` in
+  `.tmp/research/llm-landscape-watch-molmo3-ernie-olmicro-2026-12-06.md`.
+  All four archs still absent from vendored 0.12.0 and upstream master
+  `src/llama-arch.cpp`; Molmo3 and ERNIE-5.5 now have community GGUF quants on
+  HF (trigger GGUF half met, arch half unmet) — all four stay watch items.)
 
 ## Non-goals
 

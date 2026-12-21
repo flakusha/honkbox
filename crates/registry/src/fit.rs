@@ -8,6 +8,11 @@
 //!
 //! All math is integer with documented, conservative headroom ratios
 //! (`read_proc_meminfo` is the single IO site, `OVERHEAD_*` the budget model).
+//! Every multiply/add on size-like inputs is saturating: untrusted model
+//! sizes (disk bytes, header values, operator override `u64`s) may approach
+//! `u64::MAX`, and a debug-build overflow panic must never be reachable from
+//! scanned metadata. Saturating only clamps at `u64::MAX`; below that bound
+//! every formula is unchanged.
 
 use std::sync::LazyLock;
 
@@ -85,7 +90,7 @@ impl MachineProfile {
             return self.unified_ram_budget_bytes();
         }
         self.vram_bytes
-            .map(|vram| vram * VRAM_USABLE_NUM / VRAM_USABLE_DEN)
+            .map(|vram| vram.saturating_mul(VRAM_USABLE_NUM) / VRAM_USABLE_DEN)
             .filter(|budget| *budget > 0)
     }
 
@@ -95,11 +100,13 @@ impl MachineProfile {
     #[must_use]
     pub fn unified_ram_budget_bytes(&self) -> Option<u64> {
         if let Some(available) = self.available_ram_bytes {
-            return Some(available * RAM_USABLE_NUM / RAM_USABLE_DEN).filter(|budget| *budget > 0);
+            return Some(available.saturating_mul(RAM_USABLE_NUM) / RAM_USABLE_DEN)
+                .filter(|budget| *budget > 0);
         }
         self.total_ram_bytes
             .map(|total| {
-                total * RAM_TOTAL_FALLBACK_NUM / RAM_TOTAL_FALLBACK_DEN * RAM_USABLE_NUM
+                (total.saturating_mul(RAM_TOTAL_FALLBACK_NUM) / RAM_TOTAL_FALLBACK_DEN)
+                    .saturating_mul(RAM_USABLE_NUM)
                     / RAM_USABLE_DEN
             })
             .filter(|budget| *budget > 0)
@@ -329,7 +336,7 @@ pub fn analyze_fit(profile: &MachineProfile, input: &ModelFitInput) -> FitReport
     let (level, mode, budget, confidence) = if let Some(gpu) = gpu_budget {
         // Admit the Marginal band: at most 15% over the VRAM budget still
         // runs on the GPU; beyond it the split/offload paths decide.
-        if required * 100 <= gpu * 115 {
+        if required.saturating_mul(100) <= gpu.saturating_mul(115) {
             (
                 band(required, gpu),
                 RunMode::Gpu,
@@ -411,10 +418,9 @@ pub fn analyze_fit(profile: &MachineProfile, input: &ModelFitInput) -> FitReport
 /// Conservative `MoE` check: hot share + KV in VRAM, remaining experts in RAM.
 fn moe_fits(input: &ModelFitInput, gpu: u64, ram: Option<u64>, overhead: u64) -> bool {
     let Some(ram) = ram else { return false };
-    let hot = input.bytes * MOE_HOT_NUM / MOE_HOT_DEN + overhead;
-    let cold = input
-        .bytes
-        .saturating_sub(input.bytes * MOE_HOT_NUM / MOE_HOT_DEN);
+    let hot_share = input.bytes.saturating_mul(MOE_HOT_NUM) / MOE_HOT_DEN;
+    let hot = hot_share.saturating_add(overhead);
+    let cold = input.bytes.saturating_sub(hot_share);
     hot <= gpu && cold <= ram
 }
 
@@ -451,11 +457,11 @@ fn cpu_split_verdict(
 /// Band against one budget: Perfect with at least 15% headroom, Good within
 /// it, Marginal up to 15% over, `TooTight` beyond.
 fn band(required: u64, budget: u64) -> FitLevel {
-    if required * 100 <= budget * 85 {
+    if required.saturating_mul(100) <= budget.saturating_mul(85) {
         FitLevel::Perfect
     } else if required <= budget {
         FitLevel::Good
-    } else if required * 100 <= budget * 115 {
+    } else if required.saturating_mul(100) <= budget.saturating_mul(115) {
         FitLevel::Marginal
     } else {
         FitLevel::TooTight
@@ -474,9 +480,10 @@ fn gpu_confidence(profile: &MachineProfile) -> FitConfidence {
 
 /// Runtime overhead in bytes: the base share plus the long-context extra.
 fn overhead_bytes(bytes: u64, context_length: Option<u64>) -> u64 {
-    let mut overhead = bytes * OVERHEAD_NUM / OVERHEAD_DEN;
+    let mut overhead = bytes.saturating_mul(OVERHEAD_NUM) / OVERHEAD_DEN;
     if context_length.is_some_and(|ctx| ctx > MODEST_CONTEXT) {
-        overhead += bytes * LONG_CONTEXT_EXTRA_NUM / LONG_CONTEXT_EXTRA_DEN;
+        overhead = overhead
+            .saturating_add(bytes.saturating_mul(LONG_CONTEXT_EXTRA_NUM) / LONG_CONTEXT_EXTRA_DEN);
     }
     overhead
 }
@@ -513,8 +520,8 @@ fn recommendations(
             .enumerate()
             .find(|&(_, (name, _))| *name == current)?;
         QUANT_LADDER[idx + 1..].iter().find_map(|(name, bpw)| {
-            let weights = input.bytes * bpw / cur_bpw;
-            let scaled = weights + overhead_bytes(weights, input.context_length);
+            let weights = input.bytes.saturating_mul(*bpw) / cur_bpw;
+            let scaled = weights.saturating_add(overhead_bytes(weights, input.context_length));
             (scaled <= budget).then(|| (*name).to_owned())
         })
     });
@@ -531,7 +538,9 @@ fn recommendations(
         .filter(|&ctx| ctx > 2_048)
         .and_then(|ctx| {
             let half = ctx / 2;
-            let shrunk = input.bytes + overhead_bytes(input.bytes, Some(half));
+            let shrunk = input
+                .bytes
+                .saturating_add(overhead_bytes(input.bytes, Some(half)));
             (shrunk <= budget).then_some(half)
         });
     if context.is_none() {
@@ -981,5 +990,63 @@ mod tests {
         };
         // 50% of total, then 70% usable: 3500.
         assert_eq!(profile.unified_ram_budget_bytes(), Some(3_500));
+    }
+
+    /// Profile with huge but finite budgets so only the model size drives
+    /// the verdict into `TooTight`.
+    fn overflow_profile() -> MachineProfile {
+        gpu_profile(17_000_000_000, 64_000_000_000, Some(32_000_000_000))
+    }
+
+    #[test]
+    fn max_u64_model_bytes_saturates_without_panic() {
+        for bytes in [u64::MAX, u64::MAX - 1] {
+            // Plain arm: required = bytes + 20% overhead, saturating at MAX.
+            let report = analyze_fit(&overflow_profile(), &input(bytes));
+            assert_eq!(report.required_bytes, u64::MAX);
+            assert_eq!(report.fit_level, FitLevel::TooTight);
+            assert_eq!(report.run_mode, RunMode::CpuGpu);
+            // Recommendations run on the TooTight path: every rung saturates
+            // over the budget, so both stay withheld.
+            let mut quant = input(bytes);
+            quant.quantization = Some("Q8_0".to_owned());
+            let report = analyze_fit(&overflow_profile(), &quant);
+            assert_eq!(report.required_bytes, u64::MAX);
+            assert_eq!(report.recommended_quant, None);
+            let mut ctx = input(bytes);
+            ctx.context_length = Some(16_384);
+            let report = analyze_fit(&overflow_profile(), &ctx);
+            assert_eq!(report.required_bytes, u64::MAX);
+            assert_eq!(report.recommended_context, None);
+            // MoE arm: hot share + overhead also saturate, never panic.
+            let mut moe = input(bytes);
+            moe.is_moe = true;
+            let report = analyze_fit(&overflow_profile(), &moe);
+            assert_eq!(report.required_bytes, u64::MAX);
+            assert_eq!(report.fit_level, FitLevel::TooTight);
+        }
+    }
+
+    #[test]
+    fn sub_overflow_boundary_matches_hand_computed_formulas() {
+        // Formulas unchanged below the overflow bound, computed by hand:
+        //   overhead = bytes * 20 / 100
+        //   required = bytes + overhead
+        //   gpu budget = 17e9 * 85 / 100 = 14_450_000_000
+        //   ram budget = 32e9 * 70 / 100 = 22_400_000_000
+        //   combined   = 36_850_000_000
+        // 8e17 -> required 9.6e17; 9e17 -> required 1.08e18. Both exceed
+        // combined, so the verdict is TooTight on the CpuGpu split with
+        // available_bytes == combined.
+        for (bytes, required) in [
+            (800_000_000_000_000_000, 960_000_000_000_000_000),
+            (900_000_000_000_000_000, 1_080_000_000_000_000_000),
+        ] {
+            let report = analyze_fit(&overflow_profile(), &input(bytes));
+            assert_eq!(report.required_bytes, required);
+            assert_eq!(report.fit_level, FitLevel::TooTight);
+            assert_eq!(report.run_mode, RunMode::CpuGpu);
+            assert_eq!(report.available_bytes, Some(36_850_000_000));
+        }
     }
 }
