@@ -405,6 +405,15 @@ describe("artifact validators", () => {
     ]);
     expect(slug).toBe("llm:Qwen3.5-9B.gguf");
   });
+
+  test("findAshLlmSlug skips mmproj sidecars and prefers q4_k_m mains", () => {
+    const slug = findAshLlmSlug([
+      { slug: "llm:hub/Qwen3.5-9B-GGUF/mmproj-Qwen3.5-9B.gguf", kind: "llm", bytes: 800_000_000 },
+      { slug: "llm:hub/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q8_0.gguf", kind: "llm", bytes: 9_500_000_000 },
+      { slug: "llm:hub/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf", kind: "llm", bytes: 5_271_900_000 },
+    ]);
+    expect(slug).toBe("llm:hub/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf");
+  });
 });
 
 describe("selectPerFamily regressions (2026-12-21 run)", () => {

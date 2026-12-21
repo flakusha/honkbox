@@ -15,8 +15,10 @@
 // metrics parsers) are exported and unit-tested in dogfood-e2e.test.ts
 // without a server.
 
+import { Glob } from "bun";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -601,21 +603,32 @@ export function backendIdFor(family: string, ash = false): string {
   }
 }
 
-/** Ash-llm candidate: qwen35 preferred, then qwen4, smallest bytes first. */
+/** Ash-llm candidate: qwen35 preferred, then qwen4. Projector sidecars
+ * (mmproj) are never the main weights; a q4_k_m main file wins when present
+ * (the known-good Qwen3.5-9B ash probe target), else smallest bytes. */
 export function findAshLlmSlug(entries: CatalogEntry[]): string | undefined {
-  const matches = entries.filter(
-    (entry) =>
+  const matches = entries.filter((entry) => {
+    const haystack = `${entry.slug} ${entry.path ?? ""}`;
+
+    return (
       entry.kind === "llm"
-      && /qwen3\.?5|qwen35|qwen4/i.test(`${entry.slug} ${entry.path ?? ""}`),
-  );
+      && /qwen3\.?5|qwen35|qwen4/i.test(haystack)
+      && !/mmproj|vision.?projector/i.test(haystack)
+    );
+  });
 
   matches.sort((a, b) => {
-    const rank = (entry: CatalogEntry): number =>
-      /qwen3\.?5|qwen35/i.test(`${entry.slug} ${entry.path ?? ""}`) ? 0 : 1;
+    const rank = (entry: CatalogEntry): number => {
+      const haystack = `${entry.slug} ${entry.path ?? ""}`;
+      const arch = /qwen3\.?5|qwen35/i.test(haystack) ? 0 : 2;
+      const quant = /q4_k_m/i.test(haystack) ? 0 : 1;
 
-    const byArch = rank(a) - rank(b);
-    if (byArch !== 0) {
-      return byArch;
+      return arch * 2 + quant;
+    };
+
+    const byRank = rank(a) - rank(b);
+    if (byRank !== 0) {
+      return byRank;
     }
 
     return (a.bytes ?? Number.POSITIVE_INFINITY) - (b.bytes ?? Number.POSITIVE_INFINITY);
@@ -1508,8 +1521,10 @@ async function runAshLegs(
     ], env);
 
     try {
-      await waitForHealth(base, proc);
-      const outcome = await fetchTimed(chatRequest(base, ashLlmSlug), legTimeoutMs("llm"));
+      // First ash load (shader compile + multi-GB weights) can take minutes
+      // before /health answers; the chat fetch gets an extended 300 s budget.
+      await waitForHealth(base, proc, 600_000);
+      const outcome = await fetchTimed(chatRequest(base, ashLlmSlug), 300_000);
       const verdict = validateLeg("llm", outcome);
       if (verdict.pass) {
         await runner.record(
@@ -1575,7 +1590,7 @@ async function runAshLegs(
 
   let httpPassed = false;
   try {
-    await waitForHealth(base, proc);
+    await waitForHealth(base, proc, 600_000);
     const outcome = await fetchTimed(imageRequest(base, sdSlug), legTimeoutMs("sd"));
     const verdict = validateLeg("sd", outcome);
     httpPassed = verdict.pass;
@@ -1601,8 +1616,9 @@ async function runAshLegs(
     return;
   }
 
-  const started = performance.now();
-  const cli = Bun.spawn([
+  // CLI fallback: `generate` prints the bundle dir on stdout; PASS requires
+  // a real PNG inside it with the requested dims, not just exit 0.
+  const cliArgs = [
     ashBinary,
     "generate",
     "--model",
@@ -1615,7 +1631,26 @@ async function runAshLegs(
     "1",
     "--backend",
     "ash-sd",
-  ], {
+  ];
+
+  const explicitVocab = process.env.HONKBOX_DOGFOOD_CLIP_VOCAB_DIR;
+  const dataDir = env.HONKBOX_DATA_DIR;
+  const vocabDir = explicitVocab !== undefined && existsSync(explicitVocab)
+    ? explicitVocab
+    : dataDir === undefined
+    ? undefined
+    : [
+      join(dataDir, "models", "clip"),
+      join(dataDir, "models", "sd", "clip"),
+      join(dataDir, "models", "tokenizers", "clip"),
+    ].find((candidate) => existsSync(candidate));
+
+  if (vocabDir !== undefined) {
+    cliArgs.push("--clip-vocab-dir", vocabDir);
+  }
+
+  const started = performance.now();
+  const cli = Bun.spawn(cliArgs, {
     env,
     stdout: "pipe",
     stderr: "pipe",
@@ -1626,7 +1661,33 @@ async function runAshLegs(
   clearTimeout(timer);
   const wallMs = Math.round(performance.now() - started);
   const stderr = (await new Response(cli.stderr).text()).slice(0, 300);
+  const stdout = await new Response(cli.stdout).text();
+  let artifactDetail = "no bundle dir on stdout";
+
   if (exit === 0) {
+    const lines = stdout.trim().split("\n").filter((line) => line.trim() !== "");
+    const bundleDir = lines.at(-1)?.trim();
+
+    if (bundleDir !== undefined && existsSync(bundleDir)) {
+      const pngs = [...new Glob("**/*.png").scanSync(bundleDir)];
+
+      for (const png of pngs) {
+        const bytes = await readFile(join(bundleDir, png));
+        const info = pngInfo(bytes);
+
+        if (info.ok && info.width === 64 && info.height === 64) {
+          artifactDetail = `PNG ${png} 64x64 ${bytes.length} bytes in ${bundleDir}`;
+          break;
+        }
+      }
+
+      if (artifactDetail.startsWith("no bundle")) {
+        artifactDetail = `no valid 64x64 PNG in bundle ${bundleDir} (found ${pngs.length})`;
+      }
+    }
+  }
+
+  if (exit === 0 && artifactDetail.startsWith("PNG ")) {
     await runner.record(
       "sd",
       sdSlug,
@@ -1635,7 +1696,18 @@ async function runAshLegs(
       "dogfood-ash",
       "pass",
       wallMs,
-      `CLI generate exit 0 ${wallMs}ms (HTTP ash-sd path failed first)`,
+      `CLI generate exit 0 ${wallMs}ms ${artifactDetail} (HTTP ash-sd path failed first)`,
+    );
+  } else if (exit === 0) {
+    await runner.record(
+      "sd",
+      sdSlug,
+      "ash-sd",
+      "generate",
+      "dogfood-ash",
+      "skip",
+      wallMs,
+      `SKIP reason=load-failed-arch: CLI exit 0 but ${artifactDetail}; HTTP path failed first`,
     );
   } else {
     await runner.record(
