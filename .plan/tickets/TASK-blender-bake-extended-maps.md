@@ -1,6 +1,6 @@
 # TASK: Blender bake extension (metallic/AO/height + thumbnail)
 
-Status: in progress
+Status: Done
 Priority: P0
 Epic: epic-model-feedback (see also `epic-blender-assets.md`)
 Owner: main session
