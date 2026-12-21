@@ -1,5 +1,9 @@
 use super::*;
 use honkbox_external_tools::scratch_dir;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// Prod naming: `<path>.1` (os-string push, not an extension swap).
 fn backup_of(path: &Path) -> PathBuf {
@@ -76,4 +80,178 @@ fn log_file_resolves_under_data_dir() {
         Some(base.join("logs/honkbox.log"))
     );
     assert_eq!(resolve_log_file(None, None), None);
+}
+
+// --- env knobs (pure functions; no process-environment mutation) ---
+
+#[test]
+fn env_count_defaults_on_missing_blank_and_invalid() {
+    assert_eq!(parse_env_count(None, 8), (8, false));
+    assert_eq!(parse_env_count(Some(""), 8), (8, false));
+    assert_eq!(parse_env_count(Some("  "), 8), (8, false));
+    assert_eq!(parse_env_count(Some("16"), 8), (16, false));
+    assert_eq!(parse_env_count(Some(" 32 "), 8), (32, false));
+    assert_eq!(parse_env_count(Some("0"), 8), (8, true), "zero is invalid");
+    assert_eq!(parse_env_count(Some("-4"), 8), (8, true));
+    assert_eq!(parse_env_count(Some("abc"), 8), (8, true));
+}
+
+// --- filter precedence ---
+
+#[test]
+fn filter_directive_precedence() {
+    assert_eq!(
+        choose_directive(Some("debug"), Some("trace")),
+        Some("debug"),
+        "HONKBOX_LOG beats RUST_LOG"
+    );
+    assert_eq!(choose_directive(None, Some("trace")), Some("trace"));
+    assert_eq!(choose_directive(Some("debug"), None), Some("debug"));
+    // A blank value counts as unset, matching `resolve_log_file`.
+    assert_eq!(choose_directive(Some(""), Some("trace")), Some("trace"));
+    assert_eq!(choose_directive(Some("  "), Some("trace")), Some("trace"));
+    assert_eq!(choose_directive(Some("debug"), Some("")), Some("debug"));
+    assert_eq!(choose_directive(None, None), None, "falls back to default");
+}
+
+#[test]
+fn chosen_directive_builds_env_filter() {
+    assert!(EnvFilter::try_new("debug").is_ok());
+}
+
+// --- central line policy ---
+
+#[test]
+fn line_policy_escapes_newlines_into_one_line() {
+    assert_eq!(apply_line_policy("a\nb\r\rc", 1024), "a\\nb\\r\\rc");
+    assert_eq!(apply_line_policy("no-newline", 1024), "no-newline");
+}
+
+#[test]
+fn line_policy_truncates_over_cap_without_splitting() {
+    let out = apply_line_policy(&"x".repeat(20_000), DEFAULT_MAX_LINE_BYTES);
+    assert_eq!(out.len(), DEFAULT_MAX_LINE_BYTES);
+    assert!(!out.contains('\n'), "a record is never split across lines");
+}
+
+#[test]
+fn line_policy_truncates_on_char_boundary() {
+    // 'é' is two bytes; a byte cap landing mid-character must round down.
+    let out = apply_line_policy(&"é".repeat(5_000), DEFAULT_MAX_LINE_BYTES + 1);
+    assert!(out.is_char_boundary(out.len()));
+    assert_eq!(out.len(), DEFAULT_MAX_LINE_BYTES);
+}
+
+// --- queue drop policy ---
+
+/// A `LogQueue` wired to a real bounded channel plus a collecting fallback,
+/// so tests can observe both the queue and the warn/error overflow path.
+/// The receiver is returned but never drained by a writer thread, which is
+/// exactly the "parked writer" state the drop policy must survive.
+struct TestQueue {
+    queue: LogQueue,
+    rx: mpsc::Receiver<Record>,
+    fallback: Arc<Mutex<Vec<String>>>,
+}
+
+fn test_queue(capacity: usize, wait_ms: u64) -> TestQueue {
+    let (tx, rx) = mpsc::sync_channel::<Record>(capacity);
+    let fallback = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&fallback);
+    TestQueue {
+        queue: LogQueue {
+            tx: Arc::new(tx),
+            dropped: Arc::new(AtomicU64::new(0)),
+            max_line: DEFAULT_MAX_LINE_BYTES,
+            wait: Duration::from_millis(wait_ms),
+            fallback: Arc::new(move |line: &str| {
+                sink.lock().expect("fallback lock").push(line.to_owned());
+            }),
+        },
+        rx,
+        fallback,
+    }
+}
+
+#[test]
+fn full_queue_drops_info_without_blocking() {
+    let tq = test_queue(1, 100);
+    tq.queue.send(Level::INFO, Sink::File, "first".to_owned());
+    let start = Instant::now();
+    tq.queue.send(Level::INFO, Sink::File, "second".to_owned());
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "info must never block on a full queue"
+    );
+    assert_eq!(
+        tq.queue.dropped.load(Ordering::Relaxed),
+        1,
+        "the dropped info is counted"
+    );
+    assert_eq!(tq.rx.try_recv().expect("first record queued").line, "first");
+    assert!(tq.rx.try_recv().is_err(), "the dropped record never queued");
+}
+
+#[test]
+fn full_queue_error_falls_back_after_bounded_wait() {
+    let tq = test_queue(1, 5);
+    tq.queue.send(Level::INFO, Sink::File, "filler".to_owned());
+    let start = Instant::now();
+    tq.queue
+        .send(Level::ERROR, Sink::Stderr, "must-not-lose".to_owned());
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(5),
+        "warn/error wait for space"
+    );
+    assert!(elapsed < Duration::from_secs(1), "the wait is bounded");
+    assert_eq!(
+        tq.queue.dropped.load(Ordering::Relaxed),
+        0,
+        "warn/error are never counted as dropped"
+    );
+    assert_eq!(
+        *tq.fallback.lock().expect("fallback lock"),
+        vec!["must-not-lose".to_owned()],
+        "the record reaches raw stderr after the bounded wait"
+    );
+    assert_eq!(tq.rx.try_recv().expect("filler queued").line, "filler");
+    assert!(
+        tq.rx.try_recv().is_err(),
+        "the fallback record never entered the queue"
+    );
+}
+
+#[test]
+fn queue_writer_escapes_and_enqueues_one_record() {
+    let tq = test_queue(4, 1);
+    let mw = QueueMakeWriter {
+        queue: Arc::new(tq.queue),
+        sink: Sink::File,
+    };
+    {
+        let mut w = mw.make_writer();
+        w.write_all(b"line1\nline2\r").expect("buffer the event");
+    } // drop enqueues the finished record
+    let rec = tq.rx.try_recv().expect("one record per writer");
+    assert_eq!(rec.line, "line1\\nline2\\r", "newlines escaped centrally");
+    assert_eq!(rec.sink, Sink::File);
+    assert!(tq.rx.try_recv().is_err(), "exactly one record was queued");
+}
+
+#[test]
+fn queue_writer_drops_empty_writes() {
+    let tq = test_queue(4, 1);
+    let mw = QueueMakeWriter {
+        queue: Arc::new(tq.queue),
+        sink: Sink::File,
+    };
+    {
+        let mut w = mw.make_writer();
+        w.write_all(b"\n").expect("buffer a bare newline");
+    }
+    assert!(
+        tq.rx.try_recv().is_err(),
+        "an empty rendered event is never queued"
+    );
 }

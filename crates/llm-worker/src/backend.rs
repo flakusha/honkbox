@@ -80,20 +80,24 @@ fn token_piece(model: &LlamaModel, tok: LlamaToken) -> Result<Vec<u8>, LlmError>
 /// Reporter bound into the opt-in hook: emits the accepted draft prefix and
 /// the first named rejection, never the drafted tokens as output.
 fn report_speculative(outcome: &DraftOutcome) {
-    match &outcome.rejection {
-        Some(rejection) => eprintln!(
-            "speculative drafting: accepted {}/{} before rejection at {} (drafted {}, verified {})",
-            outcome.accepted.len(),
-            outcome.drafted.len(),
+    if let Some(rejection) = &outcome.rejection {
+        tracing::debug!(
+            event = "spec_decode_rejection",
+            accepted = outcome.accepted.len(),
+            drafted = outcome.drafted.len(),
+            depth = rejection.index,
+            "speculative drafting: rejected at depth {} (drafted {}, verified {})",
             rejection.index,
             rejection.drafted,
             rejection.verified
-        ),
-        None => eprintln!(
-            "speculative drafting: accepted {}/{}",
-            outcome.accepted.len(),
-            outcome.drafted.len()
-        ),
+        );
+    } else {
+        tracing::debug!(
+            event = "spec_decode_summary",
+            accepted = outcome.accepted.len(),
+            drafted = outcome.drafted.len(),
+            "speculative drafting: accepted all drafts"
+        );
     }
 }
 
@@ -500,12 +504,14 @@ impl LlamaCppLlm {
         // Counters on the response path (mirrors the ngram hook's report):
         // acceptance rate, drafted and accepted totals - no silent
         // fallback to unverified text.
-        eprintln!(
-            "speculative decoding: drafted {} accepted {} (acceptance {:.2}), final depth {}",
-            stats.drafted,
-            stats.accepted,
-            stats.acceptance(),
-            depth.current()
+        tracing::debug!(
+            event = "spec_decode_summary",
+            backend = self.backend_id(),
+            drafted = stats.drafted,
+            accepted = stats.accepted,
+            depth = depth.current(),
+            "speculative decoding: acceptance {:.2}",
+            stats.acceptance()
         );
 
         let (tool_calls, text) = match chat_params.as_ref().filter(|_| !req.tool_choice_none) {
@@ -1577,21 +1583,23 @@ impl LlamaCppLlm {
         // are counted, never silent; prefix reuse reports hit/miss and the
         // prefill-latency delta.
         if let Some(spill) = prefill.spill {
-            eprintln!(
-                "{} to {}",
-                spill.loss_warning(),
-                prefill.spill_path.as_deref().unwrap_or("<unknown>")
+            tracing::warn!(
+                event = "kv_spill",
+                bytes = spill.bytes,
+                path = prefill.spill_path.as_deref().unwrap_or("<unknown>"),
+                "{}",
+                spill.loss_warning()
             );
         }
         if prefill.prefix_hit || prefill.prefill_micros > 0 {
-            eprintln!(
-                "prefix kv reuse: hit {} ({} hit(s), {} miss(es) cumulative), \
-                 prefill_us {} restore_us {}",
-                prefill.prefix_hit,
-                prefill.hits,
-                prefill.misses,
-                prefill.prefill_micros,
-                prefill.restore_micros
+            tracing::debug!(
+                event = "prefix_reuse",
+                hit = prefill.prefix_hit,
+                hits = prefill.hits,
+                misses = prefill.misses,
+                prefill_us = prefill.prefill_micros,
+                restore_us = prefill.restore_micros,
+                "prefix kv reuse"
             );
         }
 

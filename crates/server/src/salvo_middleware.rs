@@ -23,6 +23,10 @@ use crate::routes::middleware::{
     is_signed_content_request, presented_key, unauthorized_response,
 };
 
+/// Default slow-request threshold in milliseconds, used when
+/// `HONKBOX_SLOW_REQUEST_MS` is unset or unparseable.
+const DEFAULT_SLOW_REQUEST_MS: u64 = 30_000;
+
 /// Hoops wrapping API routes, outermost first.
 ///
 /// The caller attaches these to the API router rather than the root router so
@@ -68,8 +72,19 @@ impl Handler for RequireBearer {
                 BearerVerdict::Forbidden(required) => insufficient_scope_response(required),
                 BearerVerdict::Unknown => unauthorized_response(),
             };
+        let status = refusal
+            .status_code
+            .unwrap_or(StatusCode::UNAUTHORIZED)
+            .as_u16();
+        let route = crate::metrics::route_label(path);
         crate::salvo_support::respond(res, refusal);
         ctrl.skip_rest();
+        tracing::warn!(
+            event = "auth_rejected",
+            route,
+            status,
+            "bearer auth rejected the request"
+        );
     }
 }
 
@@ -89,6 +104,8 @@ impl Handler for TrackMetrics {
         ctrl: &mut FlowCtrl,
     ) {
         let route = crate::metrics::route_label(req.uri().path());
+        let method = req.method().as_str().to_owned();
+        let request_id = request_id_for(req);
         let started = Instant::now();
         ctrl.call_next(req, depot, res).await;
         if res.status_code == Some(StatusCode::TOO_MANY_REQUESTS)
@@ -100,13 +117,82 @@ impl Handler for TrackMetrics {
             );
         }
         let code = res.status_code.unwrap_or(StatusCode::OK).as_u16();
-        if crate::metrics::STREAM_ROUTE_LABELS.contains(&route) {
+        let streaming = crate::metrics::STREAM_ROUTE_LABELS.contains(&route);
+        let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if streaming {
             // Streaming bodies outlive the hoop: elapsed is TTFB only, so
             // skip the duration histogram (see `STREAM_ROUTE_LABELS`).
             crate::metrics::record_request_count(route, code);
         } else {
             crate::metrics::record_request(route, code, started.elapsed());
         }
+        // Always answer with the resolved request id.
+        if let Ok(value) = header::HeaderValue::from_str(&request_id) {
+            res.headers_mut().insert("x-request-id", value);
+        }
+        emit_access_log(
+            route,
+            &method,
+            code,
+            dur_ms,
+            &request_id,
+            slow_request_ms_from(std::env::var("HONKBOX_SLOW_REQUEST_MS").ok().as_deref()),
+        );
+    }
+}
+
+/// Resolve the request id for one API request: reuse an inbound
+/// `x-request-id` only when it is a valid ULID, else generate a fresh one
+/// (pattern precedent: `mesh.rs` fresh-ULID-per-hop). PURE.
+fn request_id_for(req: &Request) -> String {
+    req.headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| ulid::Ulid::from_string(value).ok())
+        .map_or_else(|| ulid::Ulid::new().to_string(), |ulid| ulid.to_string())
+}
+
+/// Parse the slow-request threshold. PURE. `None` (unset), non-numeric,
+/// zero and negative values all fall back to [`DEFAULT_SLOW_REQUEST_MS`].
+fn slow_request_ms_from(env: Option<&str>) -> u64 {
+    env.and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(DEFAULT_SLOW_REQUEST_MS, |ms| {
+            u64::try_from(ms).unwrap_or(u64::MAX)
+        })
+}
+
+/// Emit the one access-log line per API request, plus the slow warn.
+/// PURE. Streaming routes already carry TTFB-only `dur_ms` because
+/// [`TrackMetrics`] measures before the body completes, and the log is
+/// emitted here, never awaited on the streaming body.
+fn emit_access_log(
+    route: &'static str,
+    method: &str,
+    status: u16,
+    dur_ms: u64,
+    request_id: &str,
+    slow_ms: u64,
+) {
+    tracing::info!(
+        event = "http_request",
+        route,
+        method,
+        status,
+        dur_ms,
+        request_id,
+        "api request served"
+    );
+    if dur_ms > slow_ms {
+        tracing::warn!(
+            event = "http_request_slow",
+            route,
+            method,
+            status,
+            dur_ms,
+            request_id,
+            "api request exceeded the slow-request threshold"
+        );
     }
 }
 
@@ -141,4 +227,76 @@ fn compression() -> Compression {
         .enable_brotli(CompressionLevel::Default)
         .min_length(usize::from(COMPRESSION_MIN_BYTES))
         .content_types(&types)
+}
+
+#[cfg(test)]
+mod tests {
+    use salvo::Request;
+    use salvo::http::HeaderValue;
+
+    use super::{DEFAULT_SLOW_REQUEST_MS, request_id_for, slow_request_ms_from};
+
+    /// A valid inbound ULID id is reused verbatim.
+    #[test]
+    fn request_id_reuses_valid_ulid() {
+        let mut req = Request::new();
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        req.headers_mut()
+            .insert("x-request-id", HeaderValue::from_static(id));
+        assert_eq!(request_id_for(&req), id);
+    }
+
+    /// Absent or non-ULID inbound ids never echo: a fresh valid ULID is
+    /// generated, and generation differs per call.
+    #[test]
+    fn request_id_generates_fresh_for_absent_or_invalid() {
+        let inbound: [Option<&str>; 4] = [
+            None,
+            Some("not-a-ulid"),
+            Some(""),
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FA"),
+        ];
+        for value in inbound {
+            let mut req = Request::new();
+            if let Some(value) = value {
+                req.headers_mut()
+                    .insert("x-request-id", HeaderValue::from_static(value));
+            }
+            let first = request_id_for(&req);
+            let second = request_id_for(&req);
+            assert_ne!(first, second, "fresh ids must differ per call");
+            assert!(
+                ulid::Ulid::from_string(&first).is_ok(),
+                "generated id {first} must parse as a ULID"
+            );
+        }
+    }
+
+    /// Unset env falls back to the 30 s default.
+    #[test]
+    fn slow_threshold_defaults_when_unset() {
+        assert_eq!(slow_request_ms_from(None), 30_000);
+        assert_eq!(DEFAULT_SLOW_REQUEST_MS, 30_000);
+    }
+
+    /// Invalid, zero and negative values silently fall back to the default.
+    #[test]
+    fn slow_threshold_defaults_on_invalid_values() {
+        assert_eq!(slow_request_ms_from(Some("abc")), 30_000);
+        assert_eq!(slow_request_ms_from(Some("0")), 30_000);
+        assert_eq!(slow_request_ms_from(Some("-5")), 30_000);
+        assert_eq!(slow_request_ms_from(Some("")), 30_000);
+    }
+
+    /// A positive parse overrides the default, whitespace tolerated, huge
+    /// values saturate instead of panicking.
+    #[test]
+    fn slow_threshold_honors_positive_override() {
+        assert_eq!(slow_request_ms_from(Some("1500")), 1_500);
+        assert_eq!(slow_request_ms_from(Some(" 42 ")), 42);
+        assert_eq!(
+            slow_request_ms_from(Some("9223372036854775807")),
+            9_223_372_036_854_775_807
+        );
+    }
 }

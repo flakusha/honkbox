@@ -88,6 +88,7 @@
     "bench:llm:soak": "bun scripts/llm-bench/soak.ts",
     "bench:llm:kld": "bun scripts/llm-bench/kld.ts",
     "bench:llm:selftest": "bun scripts/llm-bench/selftest.ts",
+    "dogfood:e2e": "bun scripts/dogfood-e2e.ts",
     "audit:ash-lints": "bun scripts/check-ash-lint-tables.ts",
     "audit:ash-provenance": "bun scripts/check-ash-provenance.ts",
     "audit:licenses:bun": "bun scripts/check-bun-licenses.ts",
