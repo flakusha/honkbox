@@ -183,6 +183,10 @@ async fn generation_mount_bad_json_is_envelope_400() {
         )
         .await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(
+        response.headers.get("x-job-id").is_none(),
+        "extraction failure takes no GPU slot"
+    );
     assert_envelope(&response.text(), "");
     server.shutdown().await;
 }
@@ -204,6 +208,10 @@ async fn fizgig_train_bad_json_is_envelope_400() {
         )
         .await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(
+        response.headers.get("x-job-id").is_none(),
+        "extraction failure takes no GPU slot"
+    );
     // The fizgig handler maps its own JSON failure to a coded envelope
     // (code `fizgig_request_invalid`), unlike the mount-level sites whose
     // code is null; pin the actual coded shape here.

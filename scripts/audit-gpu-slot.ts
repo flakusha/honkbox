@@ -86,6 +86,10 @@ const PINNED_NO_SLOT: Record<string, string[]> = {
     "degenerate_ply_records_rejections_and_is_still_accepted",
   ],
   "mesh_provider_manifest.rs": ["manifest_lists_ids_kinds_and_admitting_routes_only"],
+  "error_envelope.rs": [
+    "generation_mount_bad_json_is_envelope_400",
+    "fizgig_train_bad_json_is_envelope_400",
+  ],
 };
 
 const GATED_BEFORE_SLOT = new Map<string, string>(
