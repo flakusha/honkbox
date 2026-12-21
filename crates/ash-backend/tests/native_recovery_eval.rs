@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Bumped whenever the manifest fields change meaning.
 const SCHEMA: &str = "honkbox.ash.recovery-eval/1";
 
-/// The four diagnosis arms from the recovery plan. Extras (e.g. `F` or a LoRA
+/// The four diagnosis arms from the recovery plan. Extras (e.g. `F` or a `LoRA`
 /// arm) may be listed as well, but these four must always be present.
 const REQUIRED_ARMS: [&str; 4] = ["B", "Q(B)", "A(B)", "Q(A(B))"];
 
@@ -616,10 +616,9 @@ fn evaluate(manifest: &Manifest, runner: &dyn ArmRunner) -> Result<String, Strin
 /// Verifies every pin, then runs each arm. All pins are checked before any
 /// arm runs, so a later arm's hash mismatch cannot abort after earlier arms
 /// already produced output.
-fn run_arms(
-    manifest: &Manifest,
-    runner: &dyn ArmRunner,
-) -> Result<(BTreeMap<String, ArmRun>, BTreeMap<String, String>), String> {
+type ArmRuns = (BTreeMap<String, ArmRun>, BTreeMap<String, String>);
+
+fn run_arms(manifest: &Manifest, runner: &dyn ArmRunner) -> Result<ArmRuns, String> {
     let mut verified = Vec::with_capacity(manifest.arms.len());
     for arm in &manifest.arms {
         verified.push((arm, verify_artifact(&arm.artifact)?));
