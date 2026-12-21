@@ -29,11 +29,11 @@ review.
 
 ## Tickets
 
-- `TASK-chat-content-part-preservation.md` — additive ordered-part retention.
-- `TASK-llm-prefix-layout-diagnostics.md` — bounded layout/TTFT diagnostics.
-- `TASK-prompt-layout-shadow-transform.md` — validated deterministic shadow
+- `TASK-chat-content-part-preservation.md` — done: additive ordered-part retention.
+- `TASK-llm-prefix-layout-diagnostics.md` — done: bounded layout/TTFT diagnostics.
+- `TASK-prompt-layout-shadow-transform.md` — done: validated deterministic shadow
   ordering with original-order fallback.
-- `FEAT-prompt-layout-opt-in-canary.md` — isolated opt-in serving canary after
+- `FEAT-prompt-layout-opt-in-canary.md` — blocked: isolated opt-in serving canary after
   evidence gates pass.
 
 ## Existing connections
@@ -67,3 +67,10 @@ unscoped reuse; approximate output presented as exact; production transform
 before shadow quality/safety evidence; admission-policy changes.
 
 git issue: 36c74c8
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 4 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

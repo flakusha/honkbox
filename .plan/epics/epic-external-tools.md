@@ -31,30 +31,30 @@ H-DCC3); aspirational tools are never advertised.
 
 ## Tickets
 
-- `TASK-external-tool-registry.md` — capability discovery + 501 on missing tool.
-- `FEAT-openscad-parametric-prop-jobs.md` — typed, supervised OpenSCAD prop jobs for the loop-lore consumer; no raw SCAD/argv or printer actuation.
-- `TASK-process-supervisor.md` — lifecycle, limits, cancel, artifact dir.
-- `TASK-llama-server-multi-model.md` — design: more than one model through
+- `TASK-external-tool-registry.md` — done: capability discovery + 501 on missing tool.
+- `FEAT-openscad-parametric-prop-jobs.md` — done: typed, supervised OpenSCAD prop jobs for the loop-lore consumer; no raw SCAD/argv or printer actuation.
+- `TASK-process-supervisor.md` — done: lifecycle, limits, cancel, artifact dir.
+- `TASK-llama-server-multi-model.md` — done: design: more than one model through
   managed llama-server instances (per-model entries vs switching, `-hf`
   passthrough, ports, per-model mmproj). Proposed; design only.
-- `TASK-llama-server-attach.md` — attach a user-installed `llama-server`
+- `TASK-llama-server-attach.md` — done: attach a user-installed `llama-server`
   (landed; six-tool capability contract green).
 - `FEAT-cli-app-manager.md` — managed start/stop lifecycle (landed 2026-11-22).
   ComfyUI follow-ups are tracked in `epic-comfyui-managed-runtime.md`.
-- `FEAT-llama-server-client-backend.md` — consume the attached server through
+- `FEAT-llama-server-client-backend.md` — done: consume the attached server through
   the LLM seam (landed; also tracked in `epic-llm-expansion`).
-- `TASK-multi-gpu-device-axis.md` — device ids and affinity on ledger slots,
+- `TASK-multi-gpu-device-axis.md` — in progress: device ids and affinity on ledger slots,
   keeping the single-slot default unchanged.
 - `TASK-fizgig-probe-honesty.md` — bounded retry, no blocked Salvo worker,
   honest capability rows; follow-up to the attach/probe slices.
-- `TASK-training-reservation-class.md` — dedicated training GPU class so
+- `TASK-training-reservation-class.md` — done: dedicated training GPU class so
   capability rows never reserve a hidden route.
-- `TASK-download-options-contract.md` — provider-neutral download option
+- `TASK-download-options-contract.md` — done: provider-neutral download option
   vocabulary; no new fetch behavior.
-- `FEAT-download-provider-adapters.md` — staged HF / llama.cpp / ComfyUI-node
+- `FEAT-download-provider-adapters.md` — done: staged HF / llama.cpp / ComfyUI-node
   adapters over the contract. Any ComfyUI-node work remains operator-owned
   acquisition/admission; it must not perform automatic runtime install/fetch.
-- `TASK-shared-model-library.md` — shared model library wave-1 follow-up.
+- `TASK-shared-model-library.md` — done: shared model library wave-1 follow-up.
 - `FEAT-typed-openscad-job-route.md` — bounded code-authored SCAD execution into STL through the existing job/artifact contract (P0, in progress).
 - `FEAT-native-lib-source-selection-other.md` — in progress 2026-12-06: whisper patch 2200 and shared gate landed; ort build.rs identity hook open.
 - `TASK-whisper-link-source-verification.md` — done 2026-12-06: narrow gate checks green.
@@ -62,10 +62,10 @@ H-DCC3); aspirational tools are never advertised.
 
 Cross-epic execution contracts (owned in `epic-comfyui-managed-runtime.md`):
 
-- `FEAT-comfyui-workflow-pipeline.md` — first typed write adapter above the
+- `FEAT-comfyui-workflow-pipeline.md` — done: first typed write adapter above the
   coarse `Workflow` capability: immutable API templates, typed slots,
   preflight, private WS/history/view recovery and artifacts.
-- `TASK-comfy-custom-node-capability-gate.md` — node-class visibility is not
+- `TASK-comfy-custom-node-capability-gate.md` — done: node-class visibility is not
   pack version/ref/digest truth; no honkbox auto-install, Manager or runtime
   fetch.
 
@@ -123,3 +123,10 @@ HONKBOX_COMFY_LIVE=1 cargo test --locked -p honkbox-server \
 
 giwt-style manager UI; MCP tools; embedded `bpy`; raw workflow compatibility;
 honkbox-owned custom-node installer or runtime package manager.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 18 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

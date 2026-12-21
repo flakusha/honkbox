@@ -16,9 +16,9 @@ external-only. Yield after those five.
 
 ## Tickets
 
-- `FEAT-game-engine-export-bundles.md` — versioned GLB + PBR + manifest.
-- `TASK-engine-bundle-verification.md` — Godot/Bevy/Ren'Py external verification.
-- `TASK-godot-importer-fixture.md` — engine-owned `EditorImportPlugin` fixture
+- `FEAT-game-engine-export-bundles.md` — in progress: versioned GLB + PBR + manifest.
+- `TASK-engine-bundle-verification.md` — blocked: Godot/Bevy/Ren'Py external verification.
+- `TASK-godot-importer-fixture.md` — in progress: engine-owned `EditorImportPlugin` fixture
   (cross-app; honkbox emits the manifest, it does not ship editor code).
 - `TASK-cc0-pack-fetch.md` — curated CC0 pack fetch + local sha/license rows (P1, done 2026-11-20).
 - `TASK-shader-validate-hook.md` — headless `.gdshader` compile hook + 501 (P3, done 2026-11-24: real Godot 4.7.2 emitted SHADER ERROR for an invalid shader and stayed clean for a valid one).
@@ -43,3 +43,10 @@ external-only. Yield after those five.
 
 Running `godot --export-pack`, Ren'Py `launcher distribute`, or Unity/Unreal
 builds inside honkbox; MCP servers in honkbox.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 3 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

@@ -18,22 +18,22 @@ Keep the existing `/api/version` response byte-compatible.
 
 ## Tickets
 
-- `TASK-support-doc-truth.md` — remove stale video/vision claims (P0).
-- `FEAT-capabilities-api.md` — `GET /v1/capabilities` DTO + route + auth (P0).
-- `TASK-capabilities-contract-test.md` — flag/route agreement test (P0).
-- `TASK-api-version-policy.md` — when to bump `api_version` (P1).
-- `TASK-truthful-reserved-capability-rows.md` — reserved `blender`/`3d` queue rows are capacity labels, not callable job kinds (P1).
+- `TASK-support-doc-truth.md` — done: remove stale video/vision claims (P0).
+- `FEAT-capabilities-api.md` — done: `GET /v1/capabilities` DTO + route + auth (P0).
+- `TASK-capabilities-contract-test.md` — done: flag/route agreement test (P0).
+- `TASK-api-version-policy.md` — done: when to bump `api_version` (P1).
+- `TASK-truthful-reserved-capability-rows.md` — done: reserved `blender`/`3d` queue rows are capacity labels, not callable job kinds (P1).
 - `BUG-openapi-embeddings-unlisted.md` — every mounted route appears in the generated OpenAPI document (P1, done).
-- `FEAT-model-modality-advertisement.md` — model input/output modalities agree with the live catalog and capability flags (P2).
-- `TASK-audiocpp-capabilities.md` — `features.audio_cpp` compile-probed flags and family lists (P2).
-- `TASK-download-options-contract.md` — advertise only implemented provider/option support after its validator and staged commit contract land (P1).
-- `TASK-model-provenance-contract.md` — advertise identity status/confidence/reason, component coverage and existing-license-gate policy results; never promote unknown to identified/licensed (P1).
-- `TASK-admit-then-register-invariant.md` — admit-then-register invariant wave-1 follow-up.
-- `TASK-determinism-profile-surface.md` — determinism profile surface wave-1 follow-up.
-- `TASK-cancel-checkpoint-taxonomy.md` — cancel checkpoint taxonomy wave-1 follow-up.
-- `TASK-api-compat-matrix.md` — API compat matrix wave-1 follow-up.
+- `FEAT-model-modality-advertisement.md` — done: model input/output modalities agree with the live catalog and capability flags (P2).
+- `TASK-audiocpp-capabilities.md` — done: `features.audio_cpp` compile-probed flags and family lists (P2).
+- `TASK-download-options-contract.md` — done: advertise only implemented provider/option support after its validator and staged commit contract land (P1).
+- `TASK-model-provenance-contract.md` — done: advertise identity status/confidence/reason, component coverage and existing-license-gate policy results; never promote unknown to identified/licensed (P1).
+- `TASK-admit-then-register-invariant.md` — done: admit-then-register invariant wave-1 follow-up.
+- `TASK-determinism-profile-surface.md` — done: determinism profile surface wave-1 follow-up.
+- `TASK-cancel-checkpoint-taxonomy.md` — done: cancel checkpoint taxonomy wave-1 follow-up.
+- `TASK-api-compat-matrix.md` — done: API compat matrix wave-1 follow-up.
 
-Remaining open children (2026-12-10 R13 sweep): `TASK-cancel-checkpoint-taxonomy.md`, `TASK-determinism-profile-surface.md`.
+Remaining open children (re-checked 2026-12-20, ompwave-d epic-rows): none — both previously listed follow-ups (`TASK-cancel-checkpoint-taxonomy.md`, `TASK-determinism-profile-surface.md`) are done.
 
 ## Acceptance
 
@@ -56,3 +56,10 @@ no state or registry mutation.
 
 Duplicating the OpenAPI path list, semantic version negotiation, MCP tools, or
 advertising capabilities merely because weights exist.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 16 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

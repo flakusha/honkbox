@@ -84,12 +84,12 @@ process; addons live inside Blender and are never incorporated into honkbox.
 - `FEAT-blender-asset-preflight.md` — headless map/geometry normalization into engine-ready assets with a deterministic manifest (P1, done for the internal recipe lane).
 - `TASK-blender-addon-capability-probe.md` — headless addon probe; built-in/free-OSS/paid-detect-only tiers with versions and licenses (P1, done).
 - `TASK-blender-bake-extended-maps.md` — extended PBR bake maps + thumbnail delta (P0, open again: the DTO/recipe half landed, the route-side sidecar and the per-map bake-pass proof did not; reconcile in this existing ticket, no second bake ticket).
-- `TASK-blender-retopology-and-optimization-adapter.md` — corrected `quadriflow_remesh` recipe/probe, fail-closed publication, live Blender 4.5.15 fixture and the named-consumer adapter verdict.
+- `TASK-blender-retopology-and-optimization-adapter.md` — in progress: corrected `quadriflow_remesh` recipe/probe, fail-closed publication, live Blender 4.5.15 fixture and the named-consumer adapter verdict.
 - `TASK-blender-terminal-hardening.md` — terminal-safe publication, content allowlists, header-keyed idempotency, process-group cancellation, and fault-injection coverage (P0, blocked pending serialized verification).
 - `TASK-texture-postprocess-oiio.md` — mip/tile/colorspace/ORM sidecar (P0, crate/tooling done; separate from the Blender HTTP stage list).
 - `FEAT-blender-rigging.md` — OSS-first rig jobs with bone/weight reports and base-rig-only warning (P2, done).
 - `TASK-unirig-probe.md` — UniRig probe + wrapper-license decision (P2, in progress: probe surface landed; real rig run and wrapper decision outstanding).
-- `BUG-blender-quadriflow-stage-silently-skips-on-missing-operator.md` — correct the Blender 4.5 retopology operator and hard-fail a missing required stage (P0, in progress).
+- `BUG-blender-quadriflow-stage-silently-skips-on-missing-operator.md` — correct the Blender 4.5 retopology operator and hard-fail a missing required stage (P0, done).
 
 ## Dependency order
 
@@ -142,3 +142,10 @@ process; addons live inside Blender and are never incorporated into honkbox.
 
 Embedded `bpy`, a scene editor, MCP tools, shipping a bundled Blender runtime,
 another bake/OIIO/export ticket, agent frameworks, or a Blender→engine SDK.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 2 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

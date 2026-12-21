@@ -23,11 +23,11 @@ upgrade is proposed. `FEAT-video-output.md` stays `postponed` until that proof.
 
 - `FEAT-video-output.md` — parent blocker, **postponed** until one current-pin
   clip has exact family/frame/fps/edge and license evidence.
-- `TASK-video-ffi-spike.md` — P2, support probe + params/init/generate/free seam
+- `TASK-video-ffi-spike.md` — in progress: P2, support probe + params/init/generate/free seam
   and one short clip; no HTTP route.
-- `TASK-video-job-class.md` — P2, proposed only after video output exists:
+- `TASK-video-job-class.md` — P2, in progress though it was proposed only after video output exists:
   `JobKind::Video`, caps, exclusive lease, TTL and honest cancellation.
-- `FEAT-video-i2v-frames.md` — P2, proposed only after the job/output contract:
+- `FEAT-video-i2v-frames.md` — P2, in progress (ticket reopened though proposed only after the job/output contract):
   canonical PNG frame sequence + sidecar, no mux.
 - `FEAT-video-mux.md` — P3, proposed only after frame output: capability-gated
   derived MP4/WebM; prefer supervised FFmpeg over new native codec linkage.
@@ -73,3 +73,10 @@ Unlimited frames/edge, byte-identical cross-backend output, external
 AnimateDiff/SVDProcess adapters (those belong to `epic-external-tools`), a vendor
 upgrade, bundling/auto-fetching model weights, and native Foley/remix workflows
 before the direct-generation path is proven.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 3 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

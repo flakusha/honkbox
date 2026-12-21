@@ -16,9 +16,9 @@ Keep `onnxruntime` and Python out of the Rust workspace.
 
 ## Tickets
 
-- `TASK-diarization-spike.md` — local sherpa-onnx fixture + speaker/time JSON
+- `TASK-diarization-spike.md` — in progress: local sherpa-onnx fixture + speaker/time JSON
   (P2; depends on `FEAT-streaming-stt.md`).
-- `TASK-voice-clone-policy.md` — consent/license policy + named error (P3).
+- `TASK-voice-clone-policy.md` — in progress: consent/license policy + named error (P3).
 
 ## Acceptance
 
@@ -34,3 +34,10 @@ and locally supplied adapter models only, no CI downloads.
 
 Impersonation, cloud voice services, speaker identity database, voice cloning
 from arbitrary URLs/STT input, and realtime WebSocket parity.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 2 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

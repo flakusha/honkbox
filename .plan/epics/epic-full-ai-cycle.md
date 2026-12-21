@@ -27,7 +27,7 @@ provider routing (`.tmp/research/llama-swap-loop-lore-gaps-2026-11-22.md`).
    landed; byte-aware LLM demand and remaining drain/admission follow-ups stay
    explicit.
 2. Determinism contract (seed, model hash, engine version, canonical keys). Core
-   landed; `TASK-inference-cache-correctness.md` (P0, open) extends identity to
+   landed; `TASK-inference-cache-correctness.md` (P0, done) extends identity to
    every inference cache lookup and separates weights from working memory.
 3. Native runtime evidence: `TASK-vulkan-coopmat-baseline.md` (P1, open) measures
    capability-gated RDNA3/RDNA4 quantized matmul, full `MUL_MAT_ID` coverage,
@@ -86,11 +86,11 @@ hardware measurement.
 
 ## Current follow-ups (2026-11-22)
 
-- `BUG-fizgig-family-model-resolution.md` — family-aware VAE/text-encoder
+- `BUG-fizgig-family-model-resolution.md` — done: family-aware VAE/text-encoder
   resolution and pre-admission rejection.
-- `BUG-fizgig-artifact-cap-and-gc.md` — bounded bundles, work-dir GC, resume
+- `BUG-fizgig-artifact-cap-and-gc.md` — done: bounded bundles, work-dir GC, resume
   state retention.
-- `TASK-fizgig-admission-contract-tests.md` — path confinement, terminal-state
+- `TASK-fizgig-admission-contract-tests.md` — done: path confinement, terminal-state
   cancel, non-unix and `/v1/jobs` contract gaps.
 
 - `FEAT-fizgig-lora-training-jobs.md` + `TASK-fizgig-cli-probe.md` — landed
@@ -109,10 +109,10 @@ hardware measurement.
   llama-server prompt caching. Model-backed reuse remains gated by
   `TASK-inference-cache-correctness.md`; OCR persistence does not duplicate it.
 
-- `TASK-scheduler-lifecycle-spec.md` — scheduler lifecycle wave-1 follow-up.
-- `TASK-admission-dedupe-analysis.md` — admission dedupe wave-1 follow-up.
-- `TASK-ash-placement-grammar.md` — Ash placement grammar wave-1 follow-up.
-- `TASK-lease-safety-fuzz.md` — lease safety fuzz wave-1 follow-up.
+- `TASK-scheduler-lifecycle-spec.md` — done: scheduler lifecycle wave-1 follow-up.
+- `TASK-admission-dedupe-analysis.md` — done: admission dedupe wave-1 follow-up.
+- `TASK-ash-placement-grammar.md` — done: Ash placement grammar wave-1 follow-up.
+- `TASK-lease-safety-fuzz.md` — done: lease safety fuzz wave-1 follow-up.
 
 - Command orchestration P0 set (2026-11-27):
   `FEAT-command-block-registry.md`,
@@ -131,3 +131,10 @@ hardware measurement.
 Engine SDKs/MCP inside honkbox; Blender embedded in-process; byte-identical
 cross-backend output claims; public fast-path flags or throughput claims before
 measurement.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 8 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

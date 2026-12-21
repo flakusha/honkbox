@@ -16,8 +16,8 @@ Headless rendering stays an external operator-chosen process.
 
 ## Tickets
 
-- `TASK-otio-sidecar.md` — deterministic `timeline.otio` in frame bundles (P2).
-- `TASK-external-edit-process-spike.md` — one FFmpeg concat render via the
+- `TASK-otio-sidecar.md` — in progress: deterministic `timeline.otio` in frame bundles (P2).
+- `TASK-external-edit-process-spike.md` — done: one FFmpeg concat render via the
   process supervisor (P3).
 
 ## Acceptance
@@ -35,3 +35,10 @@ external FFmpeg fixture only with recorded binary version and exact args.
 Timeline UI, track model in the DTOs, embedding MLT/FFmpeg as crates, and any
 render job class until the spike is green (FEAT-timeline-render-job, ticket not yet filed, remains
 research-only).
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 2 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

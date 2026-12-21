@@ -19,14 +19,14 @@ jobs; it never embeds GTK/Qt/libgimp or automates the editor GUI.
 
 ## Tickets
 
-- `TASK-image-ops-command-dto.md` — bounded op/input/output DTO (P1).
-- `TASK-image-ops-job-route.md` — `POST /v1/image-ops` + events (P1).
-- `TASK-cheap-ops-spike.md` — resize/crop/color/format batch ops (P1).
-- `TASK-ora-output.md` — layered ORA result bundle (P2).
-- `TASK-gimp-plugin-fixture.md` — GIMP 3 Python PDB client fixture (P2).
-- `TASK-krita-plugin-fixture.md` — Krita pykrita client fixture (P2).
-- `TASK-external-upscale-probe.md` — Real-ESRGAN/waifu2x external process (P2).
-- `TASK-image-ops-idempotency-isolation.md` — image ops idempotency isolation wave-1 follow-up.
+- `TASK-image-ops-command-dto.md` — done: bounded op/input/output DTO (P1).
+- `TASK-image-ops-job-route.md` — done: `POST /v1/image-ops` + events (P1).
+- `TASK-cheap-ops-spike.md` — done: resize/crop/color/format batch ops (P1).
+- `TASK-ora-output.md` — done: layered ORA result bundle (P2).
+- `TASK-gimp-plugin-fixture.md` — in progress: GIMP 3 Python PDB client fixture (P2).
+- `TASK-krita-plugin-fixture.md` — in progress: Krita pykrita client fixture (P2).
+- `TASK-external-upscale-probe.md` — done: Real-ESRGAN/waifu2x external process (P2).
+- `TASK-image-ops-idempotency-isolation.md` — done: image ops idempotency isolation wave-1 follow-up.
 
 ## Acceptance
 
@@ -41,3 +41,10 @@ small local PNG/ORA fixtures.
 ## Non-goals
 
 Native `.xcf`/`.kra` parsing, linking LGPL libvips/GEGL, and GUI automation.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 9 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

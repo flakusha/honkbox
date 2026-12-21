@@ -16,7 +16,7 @@ provider routing, engine projects, and MCP calls. No MCP surface in honkbox.
 
 ## Tickets
 
-- `TASK-loop-lore-provider-smoke.md` — one end-to-end provider/job smoke path.
+- `TASK-loop-lore-provider-smoke.md` — done: one end-to-end provider/job smoke path.
 
 Remaining open children (2026-12-10 R13 sweep): `TASK-loop-lore-job-event-fixture-conformance.md` (honkbox side done; boxes 2/3/5 are cross-repo loop-lore parser/fixture work — epic stays in-progress, not done, until loop-lore confirms).
 
@@ -36,3 +36,10 @@ Run both apps locally; `curl /health`, `/v1/models`; inspect `/v1/jobs`, `/v1/ev
 ## Non-goals
 
 Adding MCP to honkbox; owning loop-lore's story/runtime state.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 1 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

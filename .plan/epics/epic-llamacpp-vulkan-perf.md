@@ -29,25 +29,25 @@ baseline until step 1 runs (research §1, §5 item 9).
    embed CPU-fallback parity with a deterministic contract test, and the
    whisper compiled-truth label (runtime Vulkan probe unavailable in vendored
    whisper-rs-sys 0.15). Evidence: `.tmp/intercom/FIXED-sigterm-p0-2026-12-11.md`.
-1. `TASK-llm-bench-harness.md` (P0) — ceiling roofline, interleaved
+1. `TASK-llm-bench-harness.md` (P0, done) — ceiling roofline, interleaved
    control/candidate bench, needle + full-KV soak, logits dump for the KLD
    gate. Gate for all later steps.
 2. `TASK-vendor-llama-cpp-sys-bump-0.12.0.md` (P1) — bump the pin to 0.12.0
    (29 upstream ggml-vulkan commits + CPU-share MoE cache + DFlash2);
    `TASK-vendor-patch-stack-layering-kld-gate.md` (P1) is its process
    companion: layered F0–F4 patch naming with a per-patch KLD + t/s gate.
-3. `TASK-llm-moe-cache-exposure.md` (P1) — safe wrapper builder for
+3. `TASK-llm-moe-cache-exposure.md` (P1, in progress) — safe wrapper builder for
    `moe_cache_size` / CPU-share; llm-worker policy.
-4. `TASK-llm-kv-type-widening.md` (P2) — widen `KvQuant` behind measured KLD
+4. `TASK-llm-kv-type-widening.md` (P2, in progress) — widen `KvQuant` behind measured KLD
    + t/s from step 1.
-5. `TASK-llm-speculative-model-draft.md` (P2) — wire the wrapper
+5. `TASK-llm-speculative-model-draft.md` (P2, in progress) — wire the wrapper
    `MtpSession`/`Eagle3Session`; ngram spike stays the draftless path.
 6. `TASK-llm-prefix-kv-reuse.md` (P2, existing ticket, epic-llm-expansion) —
    prefix/KV reuse; `TASK-llm-kv-spill-policy.md` already exists and is not
    recreated here.
-7. Operator axis: `FEAT-llm-capabilities-surface.md` (P1) — surface enabled
+7. Operator axis: `FEAT-llm-capabilities-surface.md` (P1, in progress) — surface enabled
    features + measured ceilings in `/v1/capabilities` and the web UI;
-   `TASK-llm-inference-feature-gating.md` (P2) — design decision: cargo
+   `TASK-llm-inference-feature-gating.md` (P2, done) — design decision: cargo
    features vs per-request `features` field.
 8. Link-source lane: `FEAT-llama-cpp-sys-link-source.md` (done 2026-12-06),
    `TASK-llama-cpp-sys-prebuilt-identity-manifest.md` (done), and
@@ -79,3 +79,10 @@ sync --dry-run`, lavapipe build), then `bun run ci`. Real-GPU runs isolated
 to one selected device; no CI downloads; `.tmp/` scratch only.
 
 git issue: c62a6cb
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 6 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.

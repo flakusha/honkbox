@@ -15,16 +15,16 @@ is not a honkbox runtime feature by default.
 
 ## Tickets
 
-- `TASK-mesh-capability-advertisement.md` — external provider flags (P1).
-- `TASK-mesh-client-spike.md` — chat-only upstream proxy (P2).
-- `TASK-mesh-provider-discovery.md` — bounded `/mesh/v1/models` cache (P2).
-- `TASK-reroute-policy.md` — retries/fallbacks/cooldowns, fail-closed (P2).
-- `TASK-proxy-stream-safety.md` — one connection/request, SSE, cancel (P2).
-- `TASK-external-api-catalog-links.md` — RFC 8631/9727 links (P3).
-- `TASK-honkbox-federated-provider-assessment.md` — mesh-lane, likely non-feature (P3).
+- `TASK-mesh-capability-advertisement.md` — done: external provider flags (P1).
+- `TASK-mesh-client-spike.md` — done: chat-only upstream proxy (P2).
+- `TASK-mesh-provider-discovery.md` — done: bounded `/mesh/v1/models` cache (P2).
+- `TASK-reroute-policy.md` — done: retries/fallbacks/cooldowns, fail-closed (P2).
+- `TASK-proxy-stream-safety.md` — done: one connection/request, SSE, cancel (P2).
+- `TASK-external-api-catalog-links.md` — done: RFC 8631/9727 links (P3).
+- `TASK-honkbox-federated-provider-assessment.md` — done: mesh-lane, likely non-feature (P3).
 - `TASK-mesh-provider-manifest-readonly.md` — candidate child: it carries
   **no** `Epic:` header, so it is listed here as a candidate only and is not
-  silently reassigned (P2, Not Started).
+  silently reassigned (P2, done).
 
 ## Acceptance
 
@@ -41,3 +41,10 @@ mesh stub only, no live network.
 
 Mesh identity/keypair storage, payment settlement, MCP surface in honkbox, and
 default provider plugins inside honkbox.
+
+## Verified (ompwave-d epic-rows, 2026-12-20 — base master f138a773dab54b47065c571e2f35a2e1df316bb0)
+
+- docs reconciliation from ticket-header reads; no gates run.
+- 9 child rows/lines updated to state each named ticket's actual `Status:` header (e.g. `— done:`, `— in progress:`, `— blocked:`, `— not started:`); row text otherwise verbatim.
+- Every status taken from the ticket file's `Status:` header read in this worktree (`.plan/tickets/`); no ticket file, epic Status line, box, or priority was changed.
+- No index regeneration (`plan:index`/`giwt sync`/`git issue` not run); generated `.plan` artifacts untouched.
