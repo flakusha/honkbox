@@ -1823,10 +1823,21 @@ async fn batch_names_failed_variant_and_keeps_results() {
 }
 
 /// The additive count is reject-not-clamp and never silently overrides `n`.
+/// Rejection must also happen before any persistence: the handler validates
+/// the batch, then gates the license, and only afterwards writes the job
+/// bundle — so a 400 leaves neither a job record nor `<data_dir>/jobs`.
 #[tokio::test]
 async fn batch_count_is_bounded_and_conflicts_with_n() {
     let _slot = SLOT_LOCK.lock().await;
-    let app = app_with(catalog_with(&[sd_entry("comfy:f.safetensors")]), None).await;
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-test-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let app = app_with(
+        catalog_with(&[sd_entry("comfy:f.safetensors")]),
+        Some(data_dir.clone()),
+    )
+    .await;
     for (request, code) in [
         (json!({"prompt": "x", "batch": 0}), "invalid_batch"),
         (json!({"prompt": "x", "batch": 17}), "invalid_batch"),
@@ -1839,4 +1850,20 @@ async fn batch_count_is_bounded_and_conflicts_with_n() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {body}");
         assert_eq!(body["error"]["code"], code, "{body}");
     }
+    // `jobs.rs` creates `<data_dir>/jobs/{ulid}/` lazily inside the bundle
+    // writer, so a reject-only session should leave no jobs directory at all.
+    // An existing-but-empty dir also passes, in case a future startup path
+    // pre-creates it: the invariant under pin is "no job entries on disk".
+    let jobs = data_dir.join("jobs");
+    if jobs.exists() {
+        let entries: Vec<_> = std::fs::read_dir(&jobs)
+            .expect("read jobs dir")
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "rejected batches must not leave job records: {entries:?}"
+        );
+    }
+    std::fs::remove_dir_all(&data_dir).ok();
 }
