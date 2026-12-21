@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use honkbox_api_types::{JobCancelResult, JobEvent, JobList};
 use salvo::http::{HeaderValue, ResBody, StatusCode, header};
-use salvo::prelude::{Response, Text};
+use salvo::prelude::Response;
 use tokio_stream::{
     StreamExt as _,
     wrappers::{BroadcastStream, IntervalStream, errors::BroadcastStreamRecvError},
@@ -61,10 +61,11 @@ pub(super) fn cancel_job_response(id: &str) -> Response {
             },
         )
     } else {
-        let mut response = Response::new();
-        response.status_code(StatusCode::NOT_FOUND);
-        response.render(Text::Plain(format!("unknown job id {id:?}")));
-        response
+        openai_error_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown job id {id:?}"),
+            None,
+        )
     }
 }
 

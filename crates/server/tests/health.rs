@@ -142,16 +142,18 @@ async fn health_with_accept(accept: Option<&str>) -> (StatusCode, String, String
     (status, content_type, body)
 }
 
-/// A missing asset-like path (`/api-docs/index.html`) 404s with a hint
+/// A missing asset-like path under the (unbuilt) docs tree 404s with a hint
 /// naming the docs build command instead of answering 200 with the fallback
 /// page; extension-less SPA deep routes still get the 200 fallback (non-dev).
+/// The exact `/api-docs` and `/api-docs/index.html` URLs redirect (see
+/// `api_docs_index_redirects_to_openapi`), so a sibling path is probed.
 #[tokio::test]
 async fn ui_fallback_404s_asset_paths_keeps_spa_routes() {
     let server = TestServer::start(salvo_app::router(&Arc::new(test_app()))).await;
     let client = TestServer::client();
 
     let response = server
-        .request(client.get(server.url("/api-docs/index.html")))
+        .request(client.get(server.url("/api-docs/types/Version.html")))
         .await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
     assert!(
@@ -169,6 +171,93 @@ async fn ui_fallback_404s_asset_paths_keeps_spa_routes() {
     assert_eq!(status, StatusCode::OK);
 
     server.shutdown().await;
+}
+
+/// While the typedoc build is absent, the advertised
+/// `/api-docs/index.html` discovery link (Link headers, UI shell, docs
+/// guide) and bare `/api-docs` permanently redirect to the `OpenAPI`
+/// contract instead of falling through to the SPA fallback page.
+#[tokio::test]
+async fn api_docs_index_redirects_to_openapi() {
+    // Hermetic empty web-dist in dev-disk mode: the embedded bundle is
+    // compile-time and may legitimately contain an `api-docs/` build, which
+    // would make the release-shaped assertion environment-dependent.
+    let base = std::env::temp_dir().join(format!("honkbox-k2-nodocs-{}", std::process::id()));
+    std::fs::create_dir_all(&base).expect("create empty web-dist fixture");
+    let mut config = test_app();
+    config.dev = true;
+    config.web_dist_dir = base.clone();
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
+    // No redirect following: the assertion is on the 301 itself.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("no-redirect client");
+
+    for path in ["/api-docs/index.html", "/api-docs"] {
+        let response = server.request(client.get(server.url(path))).await;
+        assert_eq!(response.status, StatusCode::MOVED_PERMANENTLY, "{path}");
+        let location = response
+            .headers
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(location, "/v1/openapi.json", "{path}");
+    }
+
+    // The discovery Link header still advertises the now-resolvable URL.
+    let response = server.request(client.get(server.url("/api/version"))).await;
+    let link = response
+        .headers
+        .get("link")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        link.contains("</api-docs/index.html>; rel=\"help\""),
+        "{link}"
+    );
+
+    server.shutdown().await;
+    std::fs::remove_dir_all(&base).expect("clean docs fixture");
+}
+
+/// When the typedoc build IS present (dev-disk mode), `/api-docs` and
+/// `/api-docs/index.html` serve the real HTML artifact — the redirect must
+/// not shadow it (regression guard).
+#[tokio::test]
+async fn api_docs_serves_typedoc_artifact_when_present() {
+    let base = std::env::temp_dir().join(format!("honkbox-k2-docs-{}", std::process::id()));
+    let docs_dir = base.join("web-dist").join("api-docs");
+    std::fs::create_dir_all(&docs_dir).expect("create docs dir");
+    let body = "<html><body>honkbox api docs fixture</body></html>";
+    std::fs::write(docs_dir.join("index.html"), body).expect("write index.html");
+
+    let mut config = test_app();
+    config.dev = true;
+    config.web_dist_dir = base.join("web-dist");
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
+    let client = TestServer::client();
+
+    for path in ["/api-docs/index.html", "/api-docs"] {
+        let response = server.request(client.get(server.url(path))).await;
+        assert_eq!(response.status, StatusCode::OK, "{path}");
+        let content_type = response
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            content_type.starts_with("text/html"),
+            "{path}: {content_type}"
+        );
+        assert!(
+            response.text().contains("honkbox api docs fixture"),
+            "{path}"
+        );
+    }
+
+    server.shutdown().await;
+    std::fs::remove_dir_all(&base).expect("clean docs fixture");
 }
 
 /// Release-shaped default: JSON `Health` (no Accept header at all).

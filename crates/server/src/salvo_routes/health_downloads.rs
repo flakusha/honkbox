@@ -30,6 +30,39 @@ async fn openapi_json(res: &mut Response) {
     *res = crate::routes::health::openapi_json().await;
 }
 
+/// GET /api-docs and /api-docs/index.html: serve the typedoc HTML build
+/// (`bun run docs:api` → `web-dist/api-docs`) when it exists — the same
+/// lookup `routes/ui.rs::fallback` performs (embedded release bundle, or
+/// the dev-disk directory) — and otherwise permanently redirect to the
+/// machine-readable `OpenAPI` contract, so the advertised discovery link
+/// never dead-ends in the SPA fallback page. Bare `/api-docs` serves the
+/// index page when present.
+///
+/// Reviewer seam: this route lives inside the API branch, so unlike the UI
+/// catch-all it sits behind the bearer hoop when `auth.mode = bearer`
+/// (the default auth mode is `none`); moving it beside the UI fallback
+/// would need `salvo_app.rs`, which is outside this lane's files.
+#[salvo::handler]
+async fn api_docs(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    const DOC_PAGE: &str = "api-docs/index.html";
+    let config = crate::salvo_support::config(depot);
+    let present = if config.dev {
+        tokio::fs::try_exists(config.web_dist_dir.join(DOC_PAGE))
+            .await
+            .unwrap_or(false)
+    } else {
+        crate::routes::EmbeddedUi::get(DOC_PAGE).is_some()
+    };
+    if present {
+        let uri = salvo::http::uri::Uri::from_static("/api-docs/index.html");
+        *res = crate::routes::fallback(config, uri).await;
+    } else if req.uri().path().ends_with("index.html") {
+        *res = crate::routes::health::api_docs_redirect();
+    } else {
+        *res = crate::routes::health::api_docs_bare_redirect();
+    }
+}
+
 /// GET /metrics: Prometheus exposition from the shared metric sources.
 #[salvo::handler]
 async fn metrics(res: &mut Response) {
@@ -137,6 +170,8 @@ pub fn router() -> Router {
         .push(Router::with_path("health").get(health))
         .push(Router::with_path("api/version").get(crate::salvo_version::get_version))
         .push(Router::with_path("v1/openapi.json").get(openapi_json))
+        .push(Router::with_path("api-docs").get(api_docs))
+        .push(Router::with_path("api-docs/index.html").get(api_docs))
         .push(Router::with_path("metrics").get(metrics))
         .push(
             Router::with_path("v1/downloads")

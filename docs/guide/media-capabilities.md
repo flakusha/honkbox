@@ -2,9 +2,10 @@
 
 For exact request fields, wire error codes, statuses, and ranges, use the checked-in
 [OpenAPI document](../../packages/web-ui/src/gen/openapi.json), the live
-`GET /v1/openapi.json`, or the generated
-HTML reference served at `/api-docs/index.html` (`bun run docs:api`). This guide
-covers capability meaning, defaults, and operational caveats.
+`GET /v1/openapi.json`, or the generated HTML reference served at
+`/api-docs/index.html` when the `bun run docs:api` build is present (without it,
+that advertised discovery link permanently redirects to `/v1/openapi.json`). This
+guide covers capability meaning, defaults, and operational caveats.
 
 ## ControlNet
 

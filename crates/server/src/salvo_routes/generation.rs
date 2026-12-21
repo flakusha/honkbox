@@ -3,7 +3,7 @@
 //! handlers' Salvo responses byte-for-byte.
 
 use honkbox_api_types::{JobReplayRequest, RecognizeRequest, SynthesizeRequest};
-use salvo::http::{ResBody, StatusCode};
+use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::de::DeserializeOwned;
 
@@ -74,14 +74,15 @@ async fn json_body<T: DeserializeOwned>(req: &mut Request) -> Result<T, salvo::h
     req.parse_json::<T>().await
 }
 
-/// Named 400 for failed salvo-side extraction, using the plain-text shape the
-/// old adapter rendered for these failures.
+/// Named 400 for failed salvo-side extraction, using the shared `OpenAI`
+/// error envelope (same JSON shape as `/v1/downloads` and the
+/// `/v1/chat/completions` family: `error.type`/`error.code`/`error.message`).
 fn bad_request(res: &mut Response, error: StatusError) {
     let detail = error.detail.unwrap_or_default();
-    let mut bad = Response::default();
-    bad.status_code = Some(StatusCode::BAD_REQUEST);
-    bad.body = ResBody::from(detail.into_bytes());
-    respond(res, bad);
+    respond(
+        res,
+        crate::routes::openai_error_response(StatusCode::BAD_REQUEST, detail, None),
+    );
 }
 
 #[salvo::handler]

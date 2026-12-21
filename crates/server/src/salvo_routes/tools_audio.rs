@@ -14,6 +14,14 @@ use crate::routes::{
 };
 use crate::salvo_support::{body_too_large, config, json, path, query};
 
+/// Named 400 for failed salvo-side extraction, using the shared `OpenAI`
+/// error envelope (same JSON shape as `/v1/downloads`: `error.type` /
+/// `error.code` / `error.message`).
+fn bad_request(res: &mut Response, error: StatusError) {
+    let detail = error.detail.unwrap_or_default();
+    *res = crate::routes::openai_error_response(StatusCode::BAD_REQUEST, detail, None);
+}
+
 /// Route table for this batch. Static paths precede `/{id}` so a POST to
 /// `/v1/external-tools/reload` never falls through to the dynamic GET route.
 pub fn router() -> Router {
@@ -46,14 +54,14 @@ async fn get_external_tool(req: &mut Request, _depot: &mut Depot, res: &mut Resp
     let id = match path::<String>(req, "id") {
         Ok(id) => id,
         Err(err) => {
-            res.render(err);
+            bad_request(res, err);
             return;
         }
     };
     let query = match query::<external_tools::ExternalToolQuery>(req) {
         Ok(query) => query,
         Err(err) => {
-            res.render(err);
+            bad_request(res, err);
             return;
         }
     };
@@ -71,7 +79,7 @@ async fn post_fizgig_train(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
         Err(err) => {
-            res.render(StatusError::bad_request().detail(err.to_string()));
+            bad_request(res, StatusError::bad_request().detail(err.to_string()));
             return;
         }
     };
@@ -83,7 +91,7 @@ async fn get_fizgig_job(req: &mut Request, _depot: &mut Depot, res: &mut Respons
     let id = match path::<String>(req, "id") {
         Ok(id) => id,
         Err(err) => {
-            res.render(err);
+            bad_request(res, err);
             return;
         }
     };
@@ -95,7 +103,7 @@ async fn cancel_fizgig_job(req: &mut Request, _depot: &mut Depot, res: &mut Resp
     let id = match path::<String>(req, "id") {
         Ok(id) => id,
         Err(err) => {
-            res.render(err);
+            bad_request(res, err);
             return;
         }
     };
@@ -107,7 +115,7 @@ async fn post_asset_pack_fetch(req: &mut Request, depot: &mut Depot, res: &mut R
     let body = match json::<FetchRequest>(req).await {
         Ok(body) => body,
         Err(err) => {
-            res.render(err);
+            bad_request(res, err);
             return;
         }
     };
@@ -119,7 +127,7 @@ async fn post_audio_speech(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let body = match json::<SpeechRequest>(req).await {
         Ok(body) => body,
         Err(err) => {
-            res.render(err);
+            bad_request(res, err);
             return;
         }
     };

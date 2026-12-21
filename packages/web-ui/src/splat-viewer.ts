@@ -18,6 +18,25 @@ export type SplatScene = {
 };
 
 export const SPLAT_RECORD_BYTES = 32;
+// Browser-side mirror of the server splat admission ceiling: every splat
+// FormatBudget in crates/server/src/formats/registry.rs (ply :236, splat :258,
+// spz :283) caps entries at 16_777_216. Parsing refuses files whose derived
+// point count exceeds this BEFORE allocating any derived typed arrays. SPZ is
+// refused before decode in this spike, so its points are never counted here.
+export const SPLAT_MAX_POINTS = 16_777_216;
+
+/**
+ * Refuses a derived point count above SPLAT_MAX_POINTS before any derived
+ * typed arrays are allocated. `source` names how the count was obtained
+ * (byte length for .splat, the header element vertex line for PLY).
+ */
+export function checkPointCap(count: number, source: string): void {
+  if (count <= SPLAT_MAX_POINTS) return;
+  throw new Error(
+    `${source} point count ${count} exceeds the ${SPLAT_MAX_POINTS}-point cap`,
+  );
+}
+
 export const MIN_CAMERA_DISTANCE = 0.05;
 export const MAX_CAMERA_DISTANCE = 500;
 export const MAX_CAMERA_PITCH = Math.PI / 2 - 0.01;
@@ -75,6 +94,11 @@ export function parseSplat(bytes: Uint8Array): SplatScene {
   }
 
   const count = bytes.length / SPLAT_RECORD_BYTES;
+  checkPointCap(
+    count,
+    `splat container (derived from byte length / ${SPLAT_RECORD_BYTES})`,
+  );
+
   const positions = new Float32Array(count * 3);
   const scales = new Float32Array(count * 3);
   const colors = new Float32Array(count * 4);
@@ -265,6 +289,8 @@ export function parsePly(bytes: Uint8Array): SplatScene {
   if (vertex === undefined || vertex.count === 0) {
     throw new Error("PLY has no vertex records");
   }
+
+  checkPointCap(vertex.count, "PLY vertex (from the header element vertex line)");
 
   const positions: number[] = [];
   const scales: number[] = [];

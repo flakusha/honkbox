@@ -10,6 +10,34 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api-docs": {
+      "get": {
+        "tags": [
+          "crate::routes::health"
+        ],
+        "summary": "Bare `/api-docs` spelling of [`api_docs_redirect`]: same permanent\nredirect, documented under its own mounted path.",
+        "operationId": "api_docs_bare_redirect",
+        "responses": {
+          "301": {
+            "description": "Redirect to the OpenAPI document"
+          }
+        }
+      }
+    },
+    "/api-docs/index.html": {
+      "get": {
+        "tags": [
+          "crate::routes::health"
+        ],
+        "summary": "Permanent redirect for the advertised `/api-docs/index.html` discovery\nlink (Link headers, UI shell, docs guide) while the typedoc HTML build\n(`bun run docs:api`) is absent — the mount in `salvo_routes/` serves\nthe artifact itself when it exists, so this only fires for the missing-\nbuild case, resolving the advertised URL to the machine-readable\ncontract instead of the SPA fallback page.",
+        "operationId": "api_docs_redirect",
+        "responses": {
+          "301": {
+            "description": "Redirect to the OpenAPI document"
+          }
+        }
+      }
+    },
     "/api/models/unload": {
       "post": {
         "tags": [],

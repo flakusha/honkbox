@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   cameraPosition,
+  checkPointCap,
   detectSplatFormat,
   initialCamera,
   MAX_CAMERA_DISTANCE,
@@ -11,6 +12,7 @@ import {
   parseSplat,
   parseSplatScene,
   projectPoint,
+  SPLAT_MAX_POINTS,
   SPLAT_RECORD_BYTES,
   zoomCamera,
 } from "./splat-viewer";
@@ -190,5 +192,51 @@ describe("orbit and zoom camera", () => {
     const initialX = projectPoint(initial, corner, 1.5)[0];
     const closerX = projectPoint(closer, corner, 1.5)[0];
     expect(Math.abs(closerX)).toBeGreaterThan(Math.abs(initialX));
+  });
+});
+
+describe("point cap", () => {
+  function plyHeaderWithVertexCount(count: number): Uint8Array {
+    const header = [
+      "ply",
+      "format binary_little_endian 1.0",
+      `element vertex ${count}`,
+      "property float x",
+      "property float y",
+      "property float z",
+      "end_header",
+      "",
+    ].join("\n");
+    return new TextEncoder().encode(header);
+  }
+
+  test("checkPointCap accepts counts up to and including the cap and refuses above it", () => {
+    expect(() => checkPointCap(SPLAT_MAX_POINTS - 1, "splat container")).not.toThrow();
+    expect(() => checkPointCap(SPLAT_MAX_POINTS, "splat container")).not.toThrow();
+    expect(() => checkPointCap(SPLAT_MAX_POINTS + 1, "splat container")).toThrow(
+      `${SPLAT_MAX_POINTS}-point cap`,
+    );
+    expect(() => checkPointCap(SPLAT_MAX_POINTS + 1, "splat container")).toThrow(
+      `${SPLAT_MAX_POINTS + 1}`,
+    );
+    expect(() => checkPointCap(SPLAT_MAX_POINTS + 1, "PLY vertex")).toThrow("PLY vertex");
+  });
+
+  test("refuses a PLY header declaring more than the cap before reading the body", () => {
+    expect(() => parsePly(plyHeaderWithVertexCount(SPLAT_MAX_POINTS + 1))).toThrow(
+      `${SPLAT_MAX_POINTS}-point cap`,
+    );
+    expect(() => parsePly(plyHeaderWithVertexCount(SPLAT_MAX_POINTS + 1))).toThrow(
+      `${SPLAT_MAX_POINTS + 1}`,
+    );
+  });
+
+  test("a PLY header at exactly the cap passes the cap gate", () => {
+    // The body is empty, so parsing still fails — but with the truncation
+    // error, proving the cap check (strictly greater-than) accepted the
+    // header without materialising 16M+ records.
+    expect(() => parsePly(plyHeaderWithVertexCount(SPLAT_MAX_POINTS))).toThrow(
+      "PLY payload is truncated",
+    );
   });
 });

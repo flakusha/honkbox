@@ -93,6 +93,8 @@ pub struct EmbeddedUi;
         post_model_unload,
         get_memory,
         openapi_json,
+        crate::routes::health::api_docs_redirect,
+        crate::routes::health::api_docs_bare_redirect,
         metrics_endpoint,
         crate::routes::docs::docs_index,
         crate::routes::docs::docs_file,

@@ -100,6 +100,30 @@ pub(crate) async fn openapi_json() -> Response {
     json_response(StatusCode::OK, super::ApiDoc::openapi())
 }
 
+/// Permanent redirect for the advertised `/api-docs/index.html` discovery
+/// link (Link headers, UI shell, docs guide) while the typedoc HTML build
+/// (`bun run docs:api`) is absent — the mount in `salvo_routes/` serves
+/// the artifact itself when it exists, so this only fires for the missing-
+/// build case, resolving the advertised URL to the machine-readable
+/// contract instead of the SPA fallback page.
+#[utoipa::path(get, path = "/api-docs/index.html", responses((status = 301, description = "Redirect to the OpenAPI document")))]
+pub(crate) fn api_docs_redirect() -> Response {
+    let mut response = Response::new();
+    response.status_code(StatusCode::MOVED_PERMANENTLY);
+    response.headers_mut().insert(
+        header::LOCATION,
+        HeaderValue::from_static("/v1/openapi.json"),
+    );
+    response
+}
+
+/// Bare `/api-docs` spelling of [`api_docs_redirect`]: same permanent
+/// redirect, documented under its own mounted path.
+#[utoipa::path(get, path = "/api-docs", responses((status = 301, description = "Redirect to the OpenAPI document")))]
+pub(crate) fn api_docs_bare_redirect() -> Response {
+    api_docs_redirect()
+}
+
 /// `GET /metrics`: minimal Prometheus text exposition (vLLM-vocabulary
 /// subset; see `metrics`).
 #[utoipa::path(
