@@ -22,7 +22,7 @@ use honkbox_api_types::{
 use sha2::{Digest as _, Sha256};
 use std::{
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// glTF extensions the Bevy profile hard-denies: mesh compression and the
@@ -129,9 +129,19 @@ fn is_sha256_hex(hash: &str) -> bool {
 }
 
 /// Bundle-relative names are flat file names: nonempty, never the manifest
-/// itself, no separators (no subdirectories, no traversal).
+/// itself, no separators (no subdirectories, no traversal), no `.`/`..`
+/// components, no null bytes.
 fn check_name(name: &str) -> Result<(), BundleError> {
-    if name.is_empty() || name == MANIFEST_NAME || name.contains('/') || name.contains('\\') {
+    if name.is_empty() || name == MANIFEST_NAME || name.contains('\0') {
+        return Err(BundleError::UnsafeName(name.to_owned()));
+    }
+    let path = Path::new(name);
+    let mut components = path.components();
+    match components.next() {
+        Some(Component::Normal(_)) => {}
+        _ => return Err(BundleError::UnsafeName(name.to_owned())),
+    }
+    if components.next().is_some() {
         return Err(BundleError::UnsafeName(name.to_owned()));
     }
     Ok(())

@@ -47,6 +47,11 @@ pub fn split_level_name(stem: &str) -> Option<(&str, u32)> {
     if base.is_empty() || index.is_empty() {
         return None;
     }
+    // Canonical level indices have no leading zeros: `level_name` never emits
+    // them, so a padded spelling is not a canonical LOD name.
+    if index.len() > 1 && index.starts_with('0') {
+        return None;
+    }
     if !index.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

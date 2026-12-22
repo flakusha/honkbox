@@ -186,6 +186,11 @@ pub(crate) fn rasterize_svg(
     // applies to the RENDER size, so an oversized resolution is the same
     // named rejection as an oversized viewport.
     let (width, height) = resolution.unwrap_or((document.width, document.height));
+    if width == 0 || height == 0 {
+        return Err(SvgError::Invalid {
+            detail: "zero dimension".to_owned(),
+        });
+    }
     let pixels = u64::from(width) * u64::from(height);
     if pixels > limits.max_pixels {
         return Err(SvgError::RasterTooLarge {

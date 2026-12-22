@@ -75,6 +75,10 @@ pub(super) fn content_type_for_name(name: &str) -> &'static str {
         "pcm" => "audio/pcm-s16le",
         "flac" => "audio/flac",
         "ogg" | "opus" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mov" => "video/quicktime",
         "json" => "application/json",
         _ => "application/octet-stream",
     }

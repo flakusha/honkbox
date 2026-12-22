@@ -27,6 +27,8 @@ fn manifest_names_are_plain_files_with_known_types() {
     assert_eq!(content_type_for_name("map.png"), "image/png");
     assert_eq!(content_type_for_name("result.ora"), "image/openraster");
     assert_eq!(content_type_for_name("manifest.json"), "application/json");
+    assert_eq!(content_type_for_name("clip.webm"), "video/webm");
+    assert_eq!(content_type_for_name("clip.mp4"), "video/mp4");
     assert_eq!(
         content_type_for_name("unknown.bin"),
         "application/octet-stream"

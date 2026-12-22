@@ -67,6 +67,17 @@ fn level_names_round_trip() {
     assert_eq!(split_file_name("rock_LOD2.glb"), Some(("rock", 2, "glb")));
     assert_eq!(split_file_name("rock_LOD2"), None, "no extension");
     assert_eq!(split_file_name("rock_LOD2."), None, "empty extension");
+    // Canonical names reject padded level indices.
+    assert_eq!(
+        split_level_name("rock_LOD00"),
+        None,
+        "padded index is not canonical"
+    );
+    assert_eq!(
+        split_file_name("rock_LOD01.glb"),
+        None,
+        "padded index is not canonical"
+    );
 }
 
 #[test]
