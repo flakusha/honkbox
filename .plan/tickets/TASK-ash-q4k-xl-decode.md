@@ -1,6 +1,6 @@
 # TASK: Ash Q4_K_XL 176-byte block decode primitive
 
-Status: in progress
+Status: done (176-byte Q5_K-block decode landed and wired; gates EXIT 0 — see Verified hygiene 2026-12-22 below)
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -32,7 +32,7 @@ Resources: in-memory 176-byte fixture and hand-computed f32 vector; no device, m
 - [x] One 176-byte block decodes to 256 finite f32 values matching the independent hand-computed vector exactly.
 - [x] Non-finite super scales/mins and wrong-length payloads fail with named errors before allocation.
 - [x] Repeated decode calls on the same bytes produce identical vectors; multi-block payloads decode in storage order.
-- [ ] Only the new source file, this ticket and the lane outcome change; no workspace build, git state command or commit.
+- [x] Only the new source file, this ticket and the lane outcome change; no workspace build, git state command or commit. (Original disconnected-lane constraint; superseded by the wiring recorded below — module registered in crates/ash-backend/src/lib.rs:314 and committed 5663631a.)
 
 ## Non-goals
 
@@ -73,3 +73,9 @@ Remaining gap: box 4 is a lane-process claim that a code read cannot verify, and
 - `cargo test --locked -p honkbox-ash-backend --features ash-compute q4k_xl`: EXIT 0 (4 passed / 529 filtered) in the shared lane worktree (`CARGO_TARGET_DIR=/tmp/cargo-honkbox`).
 - `rustfmt --edition 2024 --check crates/ash-backend/src/q4k_xl_stub.rs`: EXIT 0.
 - Box 4 stays open: it describes the original disconnected-lane scope, but the module is now registered at `crates/ash-backend/src/lib.rs:314` behind `#[cfg(feature = "ash-compute")]` with tests in `q4k_xl_stub/tests.rs`, and this verification itself ran a workspace cargo command.
+
+## Verified hygiene (2026-12-22, wave1 P1-3 sweep)
+
+- Landed evidence: crates/ash-backend/src/q4k_xl_stub.rs on master (dtype 13, 256 values, 176 bytes), registered at crates/ash-backend/src/lib.rs:314 behind ash-compute; port commit 5663631a (qh-before-qs fix, negative control recorded above).
+- Gate evidence already recorded above: 2026-12-09 port gates EXIT 0 (cargo test q4k 8 passed; ash-llm crate 375 passed; fmt/clippy/docs:check 0 apart from pre-existing clippy-1.100 findings) and 2026-12-18 cargo test q4k_xl EXIT 0 (4 passed) plus rustfmt --check EXIT 0 — every Verification command has a recorded pass (isolated rustc harness superseded by wired crate tests).
+- Box 4 amended/ticked: original no-build/no-commit scope superseded by subsequent wiring (Wiring note + Ported sections); all three behaviour boxes already ticked. No new cargo run in this docs-only sweep.

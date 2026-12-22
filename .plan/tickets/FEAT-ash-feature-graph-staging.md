@@ -35,6 +35,6 @@ server Cargo.toml:128-147,215,224; ash-backend Cargo.toml:58-63; build.rs:37-56.
 
 ## Outcome
 
-(pending)
+Scope-check 2026-12-22 (wave1 P1-3/P2-4): NEEDS-DESIGN / decision-gated, not schedule-ready as implementation. Current master state matches the ticket preconditions: crates/server/Cargo.toml:217 release set still excludes ash-llm/ash-sd, and the ash-llm -> llm-worker/llm-vulkan forward still exists at crates/ash-backend/Cargo.toml:79, so Step 0 (keep/drop/gate the forward) is unrecorded and no Stage 1 has run. Overlap: P0-3 (FEAT-llm-ash-config-capabilities) capabilities rule compiled+configured+measured depends on which ash features are compiled into a build, so the Step-0 decision should land before or with P0-3 capabilities rows; Stage 3 (Linux default) is gated by TASK-ash-default-flip-gate evidence (P0-5 prep lane), not by this ticket alone. Schedule only a Step-0 decision lane now; Stages 1-3 stay blocked on that decision, operator confirmation for ash-sd in release (Stage 1 note), and flip-gate rows.
 
 git issue: cad0ca5

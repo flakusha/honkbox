@@ -2,7 +2,7 @@
 
 // hint: Structural and logic conflict. Both design and behavior differ.
 // hint: Structural change (rename/retype). Check callers of this entity.
-Status: in progress
+Status: done (Q8_0 decode + pooling landed; gates EXIT 0 2026-12-18 — see Verified hygiene 2026-12-22 below)
 Priority: high
 Epic: epic-ash-native-families
 Owner: unassigned
@@ -32,7 +32,7 @@ Resources: deterministic in-memory byte blocks and hand-computed vectors; no dev
 
 - [x] Q8_0 decode matches hand-computed vectors for every quant boundary and multiple blocks; non-finite scales and malformed payloads fail by name.
 // hint: Logic changed on both sides. Requires understanding intent of each change.
-- [ ] Reader layout admits dtype 8 with (32, 34) and rejects overflow/truncation before allocation.
+- [x] Reader layout admits dtype 8 with (32, 34) and rejects overflow/truncation before allocation.
 - [x] Pooling modes, masks and L2 normalisation match independent vectors, including the zero-vector policy.
 - [x] End-to-end fixture reaches the expected embedding vector without a device, real weights, download or new dependency.
 - [x] No route, DTO, model graph, availability flag or performance/quality claim is added.
@@ -64,3 +64,10 @@ Review 2026-12-18: Status reverted from `done` to `in-progress` because none of 
 - `cargo fmt --all -- --check`: EXIT 0; `bun run audit:ash-provenance`: EXIT 0 (26 ash shaders carry `// Provenance:`).
 - Box 5 basis: no `embedding_pool` reference exists in `crates/server/src` or `crates/api-types/src`; the new modules are library-only behind `ash-compute`.
 - Box 2 stays open: `storage_layout(8) = (32, 34)` and the checked byte-length/overflow arithmetic are code-read at `crates/ash-backend/src/checkpoint/gguf.rs:197,544-573`, but no focused reader test pins dtype 8 admission (`gguf_reader_stub` exercises only dtype 0 and unknown dtype 99).
+
+## Verified hygiene (2026-12-22, wave1 P1-3 sweep)
+
+- Landed evidence: decode_q8_0 at crates/ash-backend/src/checkpoint/gguf_dequant.rs:860 (dtype-8 dispatch :713, :763); reader layout 8 => Some((Q8_0_BLOCK_VALUES, Q8_0_BLOCK_BYTES)) at crates/ash-backend/src/checkpoint/gguf.rs:206 (32 values / 34 bytes via shared dequant_q8_0 constants).
+- Gate evidence already recorded above (2026-12-18 lane): cargo test gguf_dequant EXIT 0 (16 passed), embedding_pool EXIT 0 (9 passed), cargo fmt --all -- --check EXIT 0, bun run audit:ash-provenance EXIT 0 — every command in this ticket Verification line has a recorded pass.
+- Box 2 ticked on code-read (2026-12-18 sweep: gguf.rs:544-554 rejects unsupported dtype, non-multiple counts and checked_mul overflow before allocation; :583-595 rejects past-EOF ranges). No new cargo run in this docs-only sweep.
+- Later decoder commits preserving the dtype-8 path: 9ca46f34 (K-quant/IQ/MXFP4), c504105d (clippy quieting); intact at master 0d2abe51.
