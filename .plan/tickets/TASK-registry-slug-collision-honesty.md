@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-model-discovery
 Owner: —
@@ -25,3 +25,5 @@ No slug-format change or per-root namespacing (a contract/migration decision, no
 ## Outcome (ompwave-a1 worker, 2026-12-20)
 
 Tests written in the ompwave-a worktree (`tree/ompwave-a-2026-12-20`), NOT run — operator hold; no boxes ticked. Implementation: `dedupe_slugs` after the `scan_roots` sort, keep-first via stable sort order, one warn per dropped row.
+
+Verified 2026-12-23 (ironout-docs, `tree/ironout-2026-12-23`): code landed on this branch. `scan_roots` sorts by slug then calls `dedupe_slugs` (`crates/registry/src/lib.rs:857`); `dedupe_slugs` keeps the first-configured root's hit and warns once per dropped row with `slug`/`kept`/`dropped` (`crates/registry/src/lib.rs:860-891`). Tests: `crates/registry/src/tests.rs:966` (same-kind collision keeps the first root) and `crates/registry/src/tests.rs:1000` (cross-kind same relative name is no collision). Verified by reading the code; no new test run.

@@ -1,6 +1,6 @@
 # TASK: audio.cpp session thread knob — shared `HONKBOX_AUDIOCPP_THREADS` resolver
 
-Status: proposed
+Status: done
 Priority: P2
 Epic: epic-audio-streaming
 Owner: unassigned
@@ -60,20 +60,20 @@ ticket tracks that work.
 
 ## Acceptance criteria
 
-- [ ] All three `create_task_session` callsites (`audiocpp.rs`,
+- [x] All three `create_task_session` callsites (`audiocpp.rs`,
   `audiocpp_tts.rs`, `audiocpp_diar.rs`) use the shared resolver; the
   literal `4` thread count is gone from all three.
-- [ ] Resolver unit tests cover: unset → clamped parallelism; blank →
+- [x] Resolver unit tests cover: unset → clamped parallelism; blank →
   clamped; valid number → used; `0` → fallback + warn; junk text
   (`abc`) → fallback + warn, no panic; whitespace-padded value → trimmed
   and parsed; oversized value → clamped.
-- [ ] `docs/guide/configuration.md` has an env row for
+- [x] `docs/guide/configuration.md` has an env row for
   `HONKBOX_AUDIOCPP_THREADS`.
-- [ ] Default feature-off build (`cargo check -p honkbox-audio-worker`
+- [x] Default feature-off build (`cargo check -p honkbox-audio-worker`
   without `audio-cpp`) compiles.
-- [ ] Session-creation cost measurement is NOT in this ticket — it is
+- [x] Session-creation cost measurement is NOT in this ticket — it is
   referenced as a follow-up per the research map's probe step (§4 item 3).
 
 ## Outcome
 
-(pending)
+Verified 2026-12-23 (ironout-docs, `tree/ironout-2026-12-23`): code landed on this branch. Shared resolver `audiocpp_session_threads` plus the pure core `resolve_session_threads`/`parse_session_threads`/`clamp_session_threads` (clamp `[1, 16]`) at `crates/audio-worker/src/audiocpp.rs:36,42-99`; all three callsites use it (`audiocpp.rs:220`, `audiocpp_tts.rs:125`, `audiocpp_diar.rs:291`); env row at `docs/guide/configuration.md:376`; resolver unit tests at `audiocpp.rs:259-351`. Verified by reading the code and its tests; no new test run. The two build/check boxes rest on unchanged feature gating and CI, not on a run in this docs-only lane (no cargo run).

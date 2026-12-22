@@ -97,4 +97,4 @@ Fixes committed for the green run:
 
 Status: done — all five acceptance boxes are gate-backed.
 
-Status: in-progress (superseded 2026-12-20: done, see the correction above).
+Status: done (2026-12-20: aligned with the header; the correction above supersedes the earlier in-progress note).
