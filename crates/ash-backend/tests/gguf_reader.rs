@@ -863,3 +863,78 @@ fn gguf_probe_operator_supplied_checkpoint() {
         }
     }
 }
+
+#[test]
+fn split_gguf_merges_shards_and_reads_cross_shard_tensors() {
+    use honkbox_ash_backend::checkpoint::SparseRows;
+    let dir = TempDir::new("split-merge");
+    let mut kvs1 = base_kvs(None);
+    kvs1.extend([
+        kv_u16("split.count", 2),
+        kv_u32("split.no", 0),
+        kv_u64("split.tensors.count", 2),
+    ]);
+    let payload_a: Vec<u8> = (1..=8).collect();
+    let part1 = dir.write(
+        "model-00001-of-00002.gguf",
+        &build(3, &kvs1, &[tensor("a.weight", &[2], 0, 0)], &payload_a),
+    );
+    let kvs2 = vec![
+        kv_u16("split.count", 2),
+        kv_u32("split.no", 1),
+        kv_u64("split.tensors.count", 2),
+    ];
+    let payload_b: Vec<u8> = (9..=16).collect();
+    let part2 = dir.write(
+        "model-00002-of-00002.gguf",
+        &build(3, &kvs2, &[tensor("b.weight", &[2], 0, 0)], &payload_b),
+    );
+    let map = GgufMap::read(&part1).expect("merged split map");
+    assert_eq!(map.architecture(), "llama");
+    assert_eq!(map.len(), 2);
+    assert_eq!(
+        map.read_tensor(&part1, "a.weight").expect("shard1 tensor"),
+        payload_a
+    );
+    assert_eq!(
+        map.read_tensor(&part1, "b.weight")
+            .expect("shard2 tensor via part1 path"),
+        payload_b
+    );
+    let rows = SparseRows::open(&part1, &map, "b.weight", 4).expect("sparse rows shard2");
+    let mut staging = vec![0u8; 4];
+    rows.read_rows(&[1u32], &mut staging).expect("row read");
+    assert_eq!(staging, payload_b[4..]);
+    let map2 = GgufMap::read(&part2).expect("read via shard2");
+    assert_eq!(map2.len(), 2);
+    assert_eq!(
+        map2.read_tensor(&part2, "a.weight")
+            .expect("shard1 via shard2"),
+        payload_a
+    );
+}
+
+#[test]
+fn split_gguf_missing_or_renamed_shard_is_named_refusal() {
+    let dir = TempDir::new("split-missing");
+    let mut kvs1 = base_kvs(None);
+    kvs1.extend([kv_u16("split.count", 2), kv_u32("split.no", 0)]);
+    let bytes = build(
+        3,
+        &kvs1,
+        &[tensor("a.weight", &[2], 0, 0)],
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+    );
+    let part1 = dir.write("model-00001-of-00002.gguf", &bytes);
+    let error = GgufMap::read(&part1).expect_err("missing shard2");
+    assert!(
+        error.to_string().contains("split shard 2/2 missing"),
+        "{error}"
+    );
+    let renamed = dir.write("model.gguf", &bytes);
+    let error = GgufMap::read(&renamed).expect_err("renamed split");
+    assert!(
+        error.to_string().contains("cannot resolve sibling shards"),
+        "{error}"
+    );
+}

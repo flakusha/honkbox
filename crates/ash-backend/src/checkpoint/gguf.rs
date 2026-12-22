@@ -8,7 +8,7 @@
 use crate::dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Max metadata key/value pairs in one file.
 const MAX_KVS: u64 = 4096;
@@ -179,7 +179,17 @@ pub struct GgufTensor {
     pub byte_len: usize,
 }
 
-/// Validated metadata and tensor map for one GGUF v2/v3 file.
+/// One sibling shard of a split GGUF holding tensors merged into a map.
+#[derive(Debug, Clone, PartialEq)]
+struct GgufShard {
+    path: PathBuf,
+    data_start: u64,
+    file_len: u64,
+}
+
+/// Validated metadata and tensor map for one GGUF v2/v3 file. A split
+/// checkpoint (`split.count > 1`) merges every sibling shard's tensors;
+/// [`Self::read_inheriting`] stays the single-file primitive.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GgufMap {
     metadata: BTreeMap<String, GgufValue>,
@@ -190,6 +200,8 @@ pub struct GgufMap {
     data_start: u64,
     file_len: u64,
     arrays: BTreeMap<String, u64>,
+    shards: Vec<GgufShard>,
+    tensor_shard: BTreeMap<String, usize>,
 }
 
 /// ggml type ID → (values per block, bytes per block).
@@ -227,6 +239,34 @@ fn align_up(value: u64, alignment: u32) -> io::Result<u64> {
             .checked_add(step - remainder)
             .ok_or_else(|| super::invalid("GGUF: tensor data alignment overflow"))
     }
+}
+
+/// `(prefix, index, count, total_digits)` of a `-NNNNN-of-NNNNN.gguf` name.
+fn split_name(path: &Path) -> Option<(PathBuf, usize, usize, usize)> {
+    let stem = path.file_name()?.to_str()?.strip_suffix(".gguf")?;
+    let of = stem.rfind("-of-")?;
+    let (before, total) = (&stem[..of], &stem[of + 4..]);
+    let last = before.rfind('-')?;
+    let index = &before[last + 1..];
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(index) || !digits(total) {
+        return None;
+    }
+    Some((
+        path.with_file_name(&before[..last]),
+        index.parse().ok()?,
+        total.parse().ok()?,
+        total.len(),
+    ))
+}
+
+fn split_path(prefix: &Path, index: usize, count: usize, width: usize) -> PathBuf {
+    let name = format!(
+        "{}-{index:0width$}-of-{count:0width$}.gguf",
+        prefix.file_name().unwrap_or_default().to_string_lossy(),
+        width = width
+    );
+    prefix.with_file_name(name)
 }
 
 fn validate_key(key: &str, kind: &str) -> io::Result<()> {
@@ -418,7 +458,127 @@ impl GgufMap {
     /// Read and validate the metadata and tensor table of `path`. No payload
     /// bytes are decoded or copied.
     pub fn read(path: &Path) -> io::Result<Self> {
-        Self::read_inheriting(path, None)
+        match Self::read_inheriting(path, None) {
+            Ok(mut map) => {
+                map.resolve_split(path)?;
+                Ok(map)
+            }
+            Err(error) => {
+                // A metadata-less later shard resolves through shard 1,
+                // which carries the metadata and rebuilds the merged map.
+                if let Some((prefix, index, count, width)) = split_name(path)
+                    && index > 1
+                    && index <= count
+                {
+                    let first = split_path(&prefix, 1, count, width);
+                    if first != path {
+                        return Self::read(&first);
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn split_u64(&self, key: &str) -> Option<u64> {
+        // GGUF writers store split.* counts as u16; accept every uint width.
+        match self.metadata.get(key) {
+            Some(GgufValue::Uint8(value)) => Some(u64::from(*value)),
+            Some(GgufValue::Uint16(value)) => Some(u64::from(*value)),
+            Some(GgufValue::Uint32(value)) => Some(u64::from(*value)),
+            Some(GgufValue::Uint64(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Merge sibling shards declared by `split.count` metadata. Shard
+    /// files follow the llama.cpp `-NNNNN-of-NNNNN.gguf` naming; anything
+    /// else is a named refusal, never a silently partial tensor table.
+    fn resolve_split(&mut self, primary_path: &Path) -> io::Result<()> {
+        let Some(count) = self.split_u64("split.count") else {
+            return Ok(());
+        };
+        if count <= 1 {
+            return Ok(());
+        }
+        let count = usize::try_from(count)
+            .map_err(|_| super::invalid("GGUF: split.count exceeds usize"))?;
+        let Some((prefix, primary_index, name_count, width)) = split_name(primary_path) else {
+            return Err(super::invalid(format!(
+                "GGUF: split.count={count} but '{}' carries no '-NNNNN-of-NNNNN.gguf' suffix; cannot resolve sibling shards (keep split GGUF shard names)",
+                primary_path.display()
+            )));
+        };
+        if name_count != count {
+            return Err(super::invalid(format!(
+                "GGUF: split.count={count} disagrees with filename shard count {name_count} in '{}'",
+                primary_path.display()
+            )));
+        }
+        let primary_shard = self.shards.len();
+        self.shards.push(GgufShard {
+            path: primary_path.to_path_buf(),
+            data_start: self.data_start,
+            file_len: self.file_len,
+        });
+        for name in self.tensors.keys().cloned().collect::<Vec<_>>() {
+            self.tensor_shard.insert(name, primary_shard);
+        }
+        for index in 1..=count {
+            if index == primary_index {
+                continue;
+            }
+            let sibling = split_path(&prefix, index, count, width);
+            if !sibling.exists() {
+                return Err(super::invalid(format!(
+                    "GGUF: split shard {index}/{count} missing: '{}' (declared by split.count in '{}')",
+                    sibling.display(),
+                    primary_path.display()
+                )));
+            }
+            let shard = Self::read_inheriting(&sibling, Some(self))?;
+            if let Some(no) = shard.split_u64("split.no")
+                && no != u64::try_from(index - 1).expect("shard index fits u64")
+            {
+                return Err(super::invalid(format!(
+                    "GGUF: split shard '{}' declares split.no={no}, expected {}",
+                    sibling.display(),
+                    index - 1
+                )));
+            }
+            let shard_index = self.shards.len();
+            self.shards.push(GgufShard {
+                path: sibling.clone(),
+                data_start: shard.data_start,
+                file_len: shard.file_len,
+            });
+            for (name, tensor) in shard.tensors {
+                if self.tensors.insert(name.clone(), tensor).is_some() {
+                    return Err(super::invalid(format!(
+                        "GGUF: duplicate tensor name '{name}' across split shards"
+                    )));
+                }
+                self.tensor_shard.insert(name, shard_index);
+            }
+        }
+        if let Some(total) = self.split_u64("split.tensors.count") {
+            let total = usize::try_from(total)
+                .map_err(|_| super::invalid("GGUF: split.tensors.count exceeds usize"))?;
+            if total != self.tensors.len() {
+                return Err(super::invalid(format!(
+                    "GGUF: split.tensors.count={total} but merged shards hold {} tensors",
+                    self.tensors.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Source `(path, data_start, file_len)` when `name` lives in a sibling
+    /// split shard; `None` for tensors in the file passed to read calls.
+    pub(crate) fn tensor_location(&self, name: &str) -> Option<(PathBuf, u64, u64)> {
+        let shard = &self.shards[*self.tensor_shard.get(name)?];
+        Some((shard.path.clone(), shard.data_start, shard.file_len))
     }
 
     /// Read a split shard that may carry no metadata of its own: `primary`'s
@@ -623,6 +783,8 @@ impl GgufMap {
             data_start,
             file_len,
             arrays,
+            shards: Vec::new(),
+            tensor_shard: BTreeMap::new(),
         })
     }
 
@@ -787,8 +949,21 @@ impl GgufMap {
     }
 
     fn read_range(&self, path: &Path, name: &str, tensor: &GgufTensor) -> io::Result<Vec<u8>> {
+        let (path_buf, data_start, file_len) = self
+            .tensor_location(name)
+            .unwrap_or_else(|| (path.to_path_buf(), self.data_start, self.file_len));
+        Self::read_range_at(&path_buf, data_start, file_len, name, tensor)
+    }
+
+    fn read_range_at(
+        path: &Path,
+        data_start: u64,
+        file_len: u64,
+        name: &str,
+        tensor: &GgufTensor,
+    ) -> io::Result<Vec<u8>> {
         let observed = std::fs::metadata(path)?.len();
-        if observed != self.file_len {
+        if observed != file_len {
             return Err(super::invalid("GGUF: file length changed since read"));
         }
         let offset = u64::try_from(tensor.offset)
@@ -796,8 +971,7 @@ impl GgufMap {
         let byte_len = u64::try_from(tensor.byte_len).map_err(|_| {
             super::invalid(format!("GGUF: tensor '{name}': byte length exceeds u64"))
         })?;
-        let start = self
-            .data_start
+        let start = data_start
             .checked_add(offset)
             .ok_or_else(|| super::invalid(format!("GGUF: tensor '{name}': offset overflow")))?;
         let end = start

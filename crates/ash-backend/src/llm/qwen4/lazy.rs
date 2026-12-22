@@ -60,6 +60,7 @@ impl Shards {
     /// Open `path` plus every sibling shard of the same checkpoint.
     fn open(path: &Path) -> Result<Self, LlmError> {
         let mut paths = vec![path.to_path_buf()];
+        let generated = shard_pattern(path).is_some();
         if let Some((prefix, count)) = shard_pattern(path) {
             paths = (1..=count)
                 .map(|index| shard_path(&prefix, index, count))
@@ -69,6 +70,12 @@ impl Shards {
         let mut pending = Vec::new();
         for path in paths {
             if !path.exists() {
+                if generated {
+                    return Err(load_error(
+                        &path,
+                        format!("split shard missing: '{}'", path.display()),
+                    ));
+                }
                 continue;
             }
             match GgufMap::read(&path) {

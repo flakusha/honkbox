@@ -523,3 +523,123 @@ fn qwen4_load_options_default_host_expert_cache_budget_is_zero() {
     assert_eq!(options.host_expert_cache_bytes, 8 * 1024 * 1024);
     assert!(options.mtp);
 }
+
+/// D4 probe (diagnostic-first, staged): prints one verdict line per stage.
+#[test]
+#[ignore = "opt-in D4 split probe; needs HONKBOX_QWEN4_GGUF pointing at split part 1"]
+fn d4_split_probe_stages() {
+    let Ok(path) = std::env::var("HONKBOX_QWEN4_GGUF") else {
+        return;
+    };
+    let path = Path::new(&path);
+    println!("D4 path={}", path.display());
+    let map = match GgufMap::read(path) {
+        Ok(map) => map,
+        Err(error) => {
+            println!("D4 stage=map_read FAIL {error}");
+            return;
+        }
+    };
+    println!(
+        "D4 stage=map_read OK arch={} len={} file_len={} data_start={}",
+        map.architecture(),
+        map.len(),
+        map.file_len(),
+        map.data_start()
+    );
+    for name in [
+        "token_embd.weight",
+        "output.weight",
+        "blk.0.attn_qkv_gate.weight",
+        "blk.0.ffn_gate_exps.weight",
+        "blk.0.ffn_down_exps.weight",
+        "per_layer_token_embd.weight",
+    ] {
+        println!(
+            "D4 tensor {name} = {:?}",
+            map.get(name)
+                .map(|t| (t.dtype, t.shape.clone(), t.byte_len))
+        );
+    }
+    let geom = geometry(path, &map);
+    println!(
+        "D4 stage=geometry {}",
+        match &geom {
+            Ok(g) => format!("OK hidden={} layers={}", g.hidden, g.layers),
+            Err(e) => format!("FAIL {e}"),
+        }
+    );
+    let Ok(geom) = geom else { return };
+    let ple = ple_spec(path, &map, &geom);
+    println!(
+        "D4 stage=ple_spec {}",
+        match &ple {
+            Ok(Some((layer, g))) => format!(
+                "OK layer={layer} head_dim={} ngram={}",
+                g.head_dim, g.ngram_size
+            ),
+            Ok(None) => "OK none".to_owned(),
+            Err(e) => format!("FAIL {e}"),
+        }
+    );
+    if let Ok(Some((layer, ple_geom))) = &ple {
+        println!(
+            "D4 stage=ple_layer_dense {}",
+            match ple_layer(path, &map, *layer, &geom, ple_geom) {
+                Ok(_) => "OK".to_owned(),
+                Err(e) => format!("FAIL {e}"),
+            }
+        );
+    }
+    {
+        use crate::checkpoint::{SUPPORTED_GGML_DTYPES, SparseRows, decode_gguf_row};
+        println!("D4 supported_dtypes={SUPPORTED_GGML_DTYPES:?}");
+        match SparseRows::open(path, &map, "blk.0.ffn_gate_exps.weight", 136) {
+            Ok(rows) => {
+                let mut staging = vec![0u8; 136];
+                let mut out = vec![0f32; 256];
+                let r = rows
+                    .read_rows(&[0u32], &mut staging)
+                    .and_then(|()| decode_gguf_row(23, &staging, &mut out));
+                println!(
+                    "D4 stage=iq4xs_row {}",
+                    match r {
+                        Ok(()) => format!(
+                            "OK finite={} first={:?}",
+                            out.iter().all(|v| v.is_finite()),
+                            &out[..4]
+                        ),
+                        Err(e) => format!("FAIL {e}"),
+                    }
+                );
+            }
+            Err(e) => println!("D4 stage=iq4xs_row FAIL open {e}"),
+        }
+    }
+    let store = crate::llm::qwen4::lazy::Qwen4LazyStore::open(path);
+    println!(
+        "D4 stage=lazy_open {}",
+        match &store {
+            Ok(s) => format!("OK vocab={} layers={}", s.vocab(), s.geometry().layers),
+            Err(e) => format!("FAIL {e}"),
+        }
+    );
+    if let Ok(store) = store {
+        println!(
+            "D4 stage=lazy_layer0 {}",
+            match store.layer(0) {
+                Ok(layer) => format!("OK gdn={}", layer.gdn.is_some()),
+                Err(e) => format!("FAIL {e}"),
+            }
+        );
+        if let Ok(Some((layer, _))) = &ple {
+            println!(
+                "D4 stage=lazy_ple_layer {}",
+                match store.layer(*layer) {
+                    Ok(layer) => format!("OK ple={}", layer.ple.is_some()),
+                    Err(e) => format!("FAIL {e}"),
+                }
+            );
+        }
+    }
+}

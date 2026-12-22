@@ -49,14 +49,17 @@ impl SparseRows {
                 "GGUF: tensor '{tensor}': {tensor_len} bytes is not a multiple of {row_bytes}"
             )));
         }
+        let (path, data_start, file_len) = map
+            .tensor_location(tensor)
+            .unwrap_or_else(|| (path.to_path_buf(), map.data_start(), map.file_len()));
         Ok(Self {
-            path: path.to_path_buf(),
-            data_start: map.data_start(),
+            path,
+            data_start,
             tensor_offset,
             tensor_len,
             row_bytes,
             rows: tensor_len / row_bytes,
-            file_len: map.file_len(),
+            file_len,
         })
     }
 
