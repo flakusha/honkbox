@@ -434,7 +434,8 @@ fn qwen35_gdn_rejects_bad_inputs_without_mutation() {
         crate::llm::qwen35::ProjectionWeight::F32(v) => {
             v.pop();
         }
-        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. } => panic!("expected f32"),
+        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. }
+        | crate::llm::qwen35::ProjectionWeight::KQuant { .. } => panic!("expected f32"),
     }
     let error = gdn_decode(
         &mut state,
@@ -453,7 +454,8 @@ fn qwen35_gdn_rejects_bad_inputs_without_mutation() {
         crate::llm::qwen35::ProjectionWeight::F32(v) => {
             v[0] = f32::NAN;
         }
-        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. } => panic!("expected f32"),
+        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. }
+        | crate::llm::qwen35::ProjectionWeight::KQuant { .. } => panic!("expected f32"),
     }
     assert!(
         gdn_decode(
@@ -754,7 +756,8 @@ fn qwen35_logits_reject_bad_output_head() {
     )));
     match weights.output_head.as_mut().unwrap() {
         crate::llm::qwen35::ProjectionWeight::F32(v) => v[0] = f32::NAN,
-        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. } => panic!("expected f32"),
+        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. }
+        | crate::llm::qwen35::ProjectionWeight::KQuant { .. } => panic!("expected f32"),
     }
     let error = logits(&tokens, &valid, &geometry, &weights).expect_err("non-finite head");
     assert!(error.to_string().contains("output_head"));
@@ -963,7 +966,8 @@ fn qwen35_dense_decode_validation_cancel_and_context_are_atomic() {
     let mut nonfinite = dense_weights();
     match &mut nonfinite.layers[3].attention.as_mut().unwrap().out {
         crate::llm::qwen35::ProjectionWeight::F32(v) => v[0] = f32::NAN,
-        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. } => panic!("expected f32"),
+        crate::llm::qwen35::ProjectionWeight::Q8_0 { .. }
+        | crate::llm::qwen35::ProjectionWeight::KQuant { .. } => panic!("expected f32"),
     }
     assert!(
         state

@@ -104,6 +104,18 @@ pub enum ProjectionWeight {
         /// Output dimension (`n`).
         cols: usize,
     },
+    /// Raw K-quant super-blocks (ggml dtype 12 = `Q4_K`, 13 = `Q5_K`,
+    /// 14 = `Q6_K`), file-layout `[cols, inner]`, contiguous along `inner`.
+    KQuant {
+        /// ggml dtype id (12, 13 or 14).
+        dtype: u32,
+        /// Packed super-block bytes.
+        bytes: Vec<u8>,
+        /// Input dimension (`k`).
+        inner: usize,
+        /// Output dimension (`n`).
+        cols: usize,
+    },
 }
 
 impl ProjectionWeight {
@@ -123,6 +135,33 @@ impl ProjectionWeight {
                 }
                 std::borrow::Cow::Owned(out)
             }
+            Self::KQuant {
+                dtype,
+                bytes,
+                inner,
+                cols,
+            } => {
+                let elements = inner * cols;
+                let (values_per_block, block_bytes) =
+                    crate::checkpoint::row_block(*dtype).expect("validated k-quant dtype");
+                let row_bytes = inner / values_per_block * block_bytes;
+                let mut file = vec![0.0f32; elements];
+                for row in 0..*cols {
+                    crate::checkpoint::decode_gguf_row(
+                        *dtype,
+                        &bytes[row * row_bytes..(row + 1) * row_bytes],
+                        &mut file[row * *inner..(row + 1) * *inner],
+                    )
+                    .expect("validated k-quant projection");
+                }
+                let mut out = vec![0.0f32; elements];
+                for row in 0..*cols {
+                    for column in 0..*inner {
+                        out[column * *cols + row] = file[row * *inner + column];
+                    }
+                }
+                std::borrow::Cow::Owned(out)
+            }
         }
     }
 
@@ -131,7 +170,7 @@ impl ProjectionWeight {
     pub fn len(&self) -> usize {
         match self {
             Self::F32(v) => v.len(),
-            Self::Q8_0 { inner, cols, .. } => inner * cols,
+            Self::Q8_0 { inner, cols, .. } | Self::KQuant { inner, cols, .. } => inner * cols,
         }
     }
 
@@ -141,11 +180,86 @@ impl ProjectionWeight {
         self.len() == 0
     }
 
-    /// Finite-value check for f32 weights; Q8_0 is validated at load.
+    /// Finite-value check for f32 weights; packed variants are validated at load.
     pub fn require_finite(&self, field: &str) -> Result<(), VkError> {
         match self {
             Self::F32(v) => require_finite(v, field),
-            Self::Q8_0 { .. } => Ok(()),
+            Self::Q8_0 { .. } | Self::KQuant { .. } => Ok(()),
+        }
+    }
+
+    /// Registry key for resident lookup: host slice address/length + generation.
+    pub(crate) fn resident_key(&self, generation: u64) -> (usize, usize, u64) {
+        match self {
+            Self::F32(v) => (v.as_ptr().addr(), v.len(), generation),
+            Self::Q8_0 { bytes, .. } | Self::KQuant { bytes, .. } => {
+                (bytes.as_ptr().addr(), bytes.len(), generation)
+            }
+        }
+    }
+
+    /// Dispatch one projection on the device: packed kernels for the packed
+    /// variants when their shader feature is compiled in, else the f32
+    /// reference bytes (CPU-decoded) through the plain upload path.
+    pub(crate) fn run_packed(
+        &self,
+        matmul: &MatMul,
+        lhs: &[f32],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        match self {
+            Self::F32(v) => matmul.run(lhs, v, rows, inner, cols),
+            Self::Q8_0 { bytes, .. } => matmul.run_q8_0(lhs, bytes, rows, inner, cols),
+            Self::KQuant { dtype, bytes, .. } => {
+                #[cfg(feature = "shader-q4k")]
+                if *dtype == 12 {
+                    return matmul.run_q4k(lhs, bytes, rows, inner, cols);
+                }
+                #[cfg(feature = "shader-q5k")]
+                if *dtype == 13 {
+                    return matmul.run_q5k(lhs, bytes, rows, inner, cols);
+                }
+                #[cfg(feature = "shader-q6k")]
+                if *dtype == 14 {
+                    return matmul.run_q6k(lhs, bytes, rows, inner, cols);
+                }
+                let _ = *dtype;
+                let reference = self.as_f32_reference();
+                matmul.run(lhs, &reference, rows, inner, cols)
+            }
+        }
+    }
+
+    /// Upload this projection once as a resident device buffer, packed when
+    /// the matching kernel is compiled in, else as dequantized f32 bytes.
+    pub(crate) fn resident_packed(
+        &self,
+        device: Arc<VulkanDevice>,
+        inner: usize,
+        cols: usize,
+    ) -> Result<PreparedMatMul, VkError> {
+        match self {
+            Self::F32(v) => PreparedMatMul::resident(device, v, inner, cols),
+            Self::Q8_0 { bytes, .. } => PreparedMatMul::resident_q8_0(device, bytes, inner, cols),
+            Self::KQuant { dtype, bytes, .. } => {
+                #[cfg(feature = "shader-q4k")]
+                if *dtype == 12 {
+                    return PreparedMatMul::resident_q4k(device, bytes, inner, cols);
+                }
+                #[cfg(feature = "shader-q5k")]
+                if *dtype == 13 {
+                    return PreparedMatMul::resident_q5k(device, bytes, inner, cols);
+                }
+                #[cfg(feature = "shader-q6k")]
+                if *dtype == 14 {
+                    return PreparedMatMul::resident_q6k(device, bytes, inner, cols);
+                }
+                let _ = *dtype;
+                let reference = self.as_f32_reference();
+                PreparedMatMul::resident(device, &reference, inner, cols)
+            }
         }
     }
 }
@@ -201,17 +315,8 @@ impl ResidentWeights {
         if self.entry(rhs).is_some() {
             return Ok(());
         }
-        let generation = self.generation;
-        let (key, prepared) = match rhs {
-            ProjectionWeight::F32(v) => (
-                (v.as_ptr().addr(), v.len(), generation),
-                PreparedMatMul::resident(Arc::clone(&self.device), v, inner, cols)?,
-            ),
-            ProjectionWeight::Q8_0 { bytes, .. } => (
-                (bytes.as_ptr().addr(), bytes.len(), generation),
-                PreparedMatMul::resident_q8_0(Arc::clone(&self.device), bytes, inner, cols)?,
-            ),
-        };
+        let key = rhs.resident_key(self.generation);
+        let prepared = rhs.resident_packed(Arc::clone(&self.device), inner, cols)?;
         self.entries.push(ResidentEntry { key, prepared });
         Ok(())
     }
@@ -229,12 +334,7 @@ impl ResidentWeights {
     ) -> Result<Vec<f32>, VkError> {
         match self.entry(rhs) {
             Some(prepared) => matmul.run_prepared(prepared, lhs, rows),
-            None => match rhs {
-                ProjectionWeight::F32(v) => matmul.run(lhs, v, rows, inner, cols),
-                ProjectionWeight::Q8_0 { bytes, .. } => {
-                    matmul.run_q8_0(lhs, bytes, rows, inner, cols)
-                }
-            },
+            None => rhs.run_packed(matmul, lhs, rows, inner, cols),
         }
     }
 
@@ -253,12 +353,7 @@ impl ResidentWeights {
 
     /// Resident handle for `rhs`, when it was uploaded.
     fn entry(&self, rhs: &ProjectionWeight) -> Option<&PreparedMatMul> {
-        let key = match rhs {
-            ProjectionWeight::F32(v) => (v.as_ptr().addr(), v.len(), self.generation),
-            ProjectionWeight::Q8_0 { bytes, .. } => {
-                (bytes.as_ptr().addr(), bytes.len(), self.generation)
-            }
-        };
+        let key = rhs.resident_key(self.generation);
         self.entries
             .iter()
             .find(|entry| entry.key == key)
@@ -464,12 +559,7 @@ impl<'a> DecoderOps<'a> {
             Some(matmul) => {
                 let projected = match self.prepared {
                     Some(prepared) => prepared.project(matmul, lhs, rhs, rows, inner, cols)?,
-                    None => match rhs {
-                        ProjectionWeight::F32(v) => matmul.run(lhs, v, rows, inner, cols)?,
-                        ProjectionWeight::Q8_0 { bytes, .. } => {
-                            matmul.run_q8_0(lhs, bytes, rows, inner, cols)?
-                        }
-                    },
+                    None => rhs.run_packed(matmul, lhs, rows, inner, cols)?,
                 };
                 require_len(out.len(), projected.len(), "projection")?;
                 out.copy_from_slice(&projected);

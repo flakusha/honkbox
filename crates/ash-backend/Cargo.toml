@@ -78,6 +78,9 @@ ash-llm = [
   "dep:honkbox-llm-worker",
   "honkbox-llm-worker/llm-vulkan",
   "ash-compute",
+  "shader-q4k",
+  "shader-q5k",
+  "shader-q6k",
 ]
 # Experimental direct-Vulkan STT/TTS seams (slice 15): trait-implementing
 # placeholders in `stubs.rs`, same posture as `ash-llm`. One

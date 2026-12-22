@@ -705,6 +705,12 @@ fn injection(profile: TokenizerProfile) -> (Option<&'static str>, Option<&'stati
     }
 }
 
+/// Two special names may legitimately share one vocab id: Qwen GGUFs set
+/// `eos_token_id` to `<|im_end|>` itself.
+fn special_alias(a: &str, b: &str) -> bool {
+    matches!((a, b), ("eos", "im_end") | ("im_end", "eos"))
+}
+
 fn is_special_name(name: &str) -> bool {
     matches!(
         name,
@@ -717,6 +723,8 @@ fn is_special_name(name: &str) -> bool {
             | "user_end"
             | "assistant_start"
             | "assistant_end"
+            | "im_start"
+            | "im_end"
     )
 }
 
@@ -750,6 +758,14 @@ impl ChatSpec {
     }
 }
 
+fn role_label(role: ChatRole) -> &'static str {
+    match role {
+        ChatRole::System => "system\n",
+        ChatRole::User => "user\n",
+        ChatRole::Assistant => "assistant\n",
+    }
+}
+
 fn role_index(role: ChatRole) -> usize {
     match role {
         ChatRole::System => 0,
@@ -771,6 +787,9 @@ pub struct Tokenizer {
     specials: HashMap<String, u32>,
     pre_token: PreTokenizer,
     literal_specials: bool,
+    /// Real-GGUF ChatML specials (`<|im_start|>`/`<|im_end|>`) registered:
+    /// render Qwen ChatML instead of the synthetic-bundle control spec.
+    chatml: bool,
 }
 
 impl Tokenizer {
@@ -881,6 +900,7 @@ impl Tokenizer {
             }
             if let Some(previous) = ids_seen.insert(meta.id, meta.name.clone())
                 && previous != meta.name
+                && !special_alias(&previous, &meta.name)
             {
                 return Err(TokenizerError::MismatchedField(meta.name.clone()));
             }
@@ -892,6 +912,7 @@ impl Tokenizer {
                 .ok_or_else(|| TokenizerError::MismatchedField(meta.name.clone()))?;
             if let Some(previous) = texts_seen.insert(text, meta.name.clone())
                 && previous != meta.name
+                && !special_alias(&previous, &meta.name)
             {
                 return Err(TokenizerError::MismatchedField(meta.name.clone()));
             }
@@ -907,12 +928,16 @@ impl Tokenizer {
         {
             return Err(TokenizerError::MismatchedField("clip bos/eos".to_owned()));
         }
+        let chatml = profile == TokenizerProfile::Qwen35
+            && specials.contains_key("im_start")
+            && specials.contains_key("im_end");
         Ok(Self {
             profile,
             model,
             specials,
             pre_token,
             literal_specials: profile == TokenizerProfile::Clip,
+            chatml,
         })
     }
 
@@ -1009,14 +1034,29 @@ impl Tokenizer {
         let spec = ChatSpec::for_profile(self.profile)
             .ok_or_else(|| TokenizerError::UnsupportedTemplate(self.profile.label().to_owned()))?;
         let mut parts: Vec<Part<'_>> = Vec::new();
-        parts.extend(spec.prefix.iter().copied().map(Part::Control));
-        for message in messages {
-            let index = role_index(message.role);
-            parts.push(Part::Control(spec.open[index]));
-            parts.push(Part::Text(&message.content));
-            parts.push(Part::Control(spec.close[index]));
+        if self.chatml {
+            // ChatML (real Qwen GGUFs): `<|im_start|>role\n` + content +
+            // `<|im_end|>\n` per message; generation prompt ends with
+            // `<|im_start|>assistant\n`.
+            for message in messages {
+                parts.push(Part::Control("im_start"));
+                parts.push(Part::Text(role_label(message.role)));
+                parts.push(Part::Text(&message.content));
+                parts.push(Part::Control("im_end"));
+                parts.push(Part::Text("\n"));
+            }
+            parts.push(Part::Control("im_start"));
+            parts.push(Part::Text("assistant\n"));
+        } else {
+            parts.extend(spec.prefix.iter().copied().map(Part::Control));
+            for message in messages {
+                let index = role_index(message.role);
+                parts.push(Part::Control(spec.open[index]));
+                parts.push(Part::Text(&message.content));
+                parts.push(Part::Control(spec.close[index]));
+            }
+            parts.extend(spec.suffix.iter().copied().map(Part::Control));
         }
-        parts.extend(spec.suffix.iter().copied().map(Part::Control));
 
         let mut ids = Vec::new();
         let mut spans = Vec::new();

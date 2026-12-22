@@ -48,7 +48,9 @@ pub const TOKENIZER_ASSET_KEY: &str = "honkbox.ash.tokenizer";
 pub const TOKENIZER_METADATA_KEY: &str = "honkbox.ash.tokenizer_metadata";
 /// Largest `max_tokens` admitted; the reference state keeps exact per-token
 /// rewind snapshots, so a 262144-token native context is not a usable cap here.
-pub const MAX_CONTEXT_TOKENS: usize = 1 << 16;
+// The attention state addressable mask is `context^2` u32 elements, so the
+// cap keeps `context * context` below `u32::MAX` (mirrors the qwen4 loader).
+pub const MAX_CONTEXT_TOKENS: usize = (1 << 16) - 1;
 
 /// Why a Q8_0 projection tensor cannot stay on the packed kernel path and is
 /// dequantized to f32 instead.
@@ -82,6 +84,9 @@ pub struct Qwen35LoadStats {
     /// Q8_0 projections dequantized to f32 because the inner dimension was not
     /// a multiple of 32.
     pub q8_0_projection_fallbacks: usize,
+    /// K-quant (Q4_K/Q5_K/Q6_K) projections dequantized to f32 because the
+    /// inner dimension was not a multiple of 256.
+    pub kquant_projection_fallbacks: usize,
 }
 
 /// Geometry and f32 weights of one loaded dense Qwen3.5 reference.
@@ -166,11 +171,75 @@ fn read_packed_q8_0(
     })
 }
 
+/// `(values_per_block, bytes_per_block)` for a packed-able quant dtype
+/// (Q8_0 = 8, Q4_K = 12, Q5_K = 13, Q6_K = 14), else `None`.
+fn packed_block(dtype: u32) -> Option<(usize, usize)> {
+    match dtype {
+        8 => Some((Q8_0_BLOCK_VALUES, Q8_0_BLOCK_BYTES)),
+        12..=14 => crate::checkpoint::row_block(dtype),
+        _ => None,
+    }
+}
+
+/// Read and validate a packed K-quant (Q4_K/Q5_K/Q6_K) projection tensor.
+fn read_packed_kquant(
+    path: &Path,
+    map: &GgufMap,
+    name: &str,
+    input: usize,
+    output: usize,
+    dtype: u32,
+) -> Result<ProjectionWeight, LlmError> {
+    let bytes = map
+        .read_tensor(path, name)
+        .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
+    let (values_per_block, block_bytes) = crate::checkpoint::row_block(dtype)
+        .ok_or_else(|| load_error(path, format!("tensor '{name}' unsupported dtype {dtype}")))?;
+    let expected = (input * output / values_per_block) * block_bytes;
+    if bytes.len() != expected || !input.is_multiple_of(values_per_block) {
+        return Err(load_error(
+            path,
+            format!("tensor '{name}' k-quant payload length mismatch"),
+        ));
+    }
+    // Validate scales before keeping the bytes (same contract as the
+    // device-kernel validators: Q4_K/Q5_K carry d/dmin first, Q6_K carries
+    // its scale at the tail of each 210-byte block).
+    let scale_words: &[(usize, usize)] = if dtype == 14 {
+        &[(208, 210)]
+    } else {
+        &[(0, 2), (2, 4)]
+    };
+    for (index, block) in bytes.chunks_exact(block_bytes).enumerate() {
+        for &(lo, hi) in scale_words {
+            let bits = u16::from_le_bytes([block[lo], block[hi - 1]]);
+            if !crate::checkpoint::half_bits_to_f32(bits).is_finite() {
+                let kind = match dtype {
+                    12 => "q4_k",
+                    13 => "q5_k",
+                    _ => "q6_k",
+                };
+                return Err(load_error(
+                    path,
+                    format!("tensor '{name}' {kind} non-finite scale in block {index}"),
+                ));
+            }
+        }
+    }
+    Ok(ProjectionWeight::KQuant {
+        dtype,
+        bytes,
+        inner: input,
+        cols: output,
+    })
+}
+
 /// `[in, out]` row-major projection: GGUF `ne = [in, out]` is `out`-major.
 ///
-/// Q8_0 tensors keep packed file-layout bytes (`[output, input]`, contiguous
-/// along input) for the direct GPU kernel when [`q8_0_packed_shape`] accepts;
-/// other supported dtypes and unsupported Q8_0 shapes dequantize to f32 in
+/// Q8_0 and K-quant tensors keep packed file-layout bytes (`[output, input]`,
+/// contiguous along input) for the direct GPU kernel when their block
+/// alignment accepts; other supported dtypes and misaligned packed shapes
+/// dequantize to f32 in
 /// reference row-major `[input, output]` layout. Unsupported Q8_0 shapes are
 /// counted in `stats`.
 fn matrix(
@@ -190,6 +259,12 @@ fn matrix(
                 stats.q8_0_projection_fallbacks += 1;
             }
         }
+    }
+    if matches!(entry.dtype, 12..=14) {
+        if input.is_multiple_of(256) {
+            return read_packed_kquant(path, map, name, input, output, entry.dtype);
+        }
+        stats.kquant_projection_fallbacks += 1;
     }
     let file = values(path, map, name, &[input, output])?;
     let mut out = vec![0.0; file.len()];
@@ -345,6 +420,19 @@ fn read_tokenizer_arrays(
             });
         }
     }
+    // Real Qwen GGUFs carry ChatML controls as plain vocab tokens; register
+    // them by exact token text so the chat template can render ChatML.
+    for name in ["im_start", "im_end"] {
+        let text = format!("<|{name}|>");
+        if let Some(position) = tokens.iter().position(|token| token == &text) {
+            let id = u32::try_from(position)
+                .map_err(|_| metadata_error(TOKENS_KEY, "vocab id exceeds u32"))?;
+            specials.push(SpecialTokenMeta {
+                name: name.to_owned(),
+                id,
+            });
+        }
+    }
     let asset = BpeAsset {
         tokens,
         merges,
@@ -360,9 +448,15 @@ fn read_tokenizer_arrays(
     let eos = tokenizer
         .special_id("eos")
         .ok_or_else(|| metadata_error("tokenizer.ggml.eos_token_id", "missing"))?;
+    let mut eos_ids = vec![eos];
+    if let Some(im_end) = tokenizer.special_id("im_end")
+        && im_end != eos
+    {
+        eos_ids.push(im_end);
+    }
     Ok(Qwen35Tokenizer {
         tokenizer,
-        eos: vec![eos],
+        eos: eos_ids,
     })
 }
 
@@ -499,33 +593,60 @@ fn gdn_qkv(
             ),
         ));
     }
-    let mut packable = 0usize;
+    let mut dtype: Option<u32> = None;
+    let mut packable = true;
     for (name, width) in names.iter().zip(widths) {
         let entry = tensor(path, map, name)?;
         expect_shape(path, entry, &[hidden, width])?;
-        if entry.dtype == 8 {
-            match q8_0_packed_shape(hidden) {
-                Ok(()) => packable += 1,
-                Err(Q8FallbackReason::InnerDimNotMultipleOf32) => {
-                    stats.q8_0_projection_fallbacks += 1;
+        match dtype {
+            None => dtype = Some(entry.dtype),
+            Some(d) if d != entry.dtype => packable = false,
+            _ => {}
+        }
+        match packed_block(entry.dtype) {
+            Some((values, _)) if hidden.is_multiple_of(values) => {}
+            Some(_) => {
+                packable = false;
+                match entry.dtype {
+                    8 => stats.q8_0_projection_fallbacks += 1,
+                    _ => stats.kquant_projection_fallbacks += 1,
                 }
             }
+            None => packable = false,
         }
     }
-    if packable == parts.len() {
+    if packable {
+        let dtype = dtype.expect("three parts");
         let mut bytes = Vec::new();
         for (name, width) in names.iter().zip(widths) {
-            match read_packed_q8_0(path, map, name, hidden, width)? {
-                ProjectionWeight::Q8_0 { bytes: part, .. } => bytes.extend_from_slice(&part),
+            let part = if dtype == 8 {
+                read_packed_q8_0(path, map, name, hidden, width)?
+            } else {
+                read_packed_kquant(path, map, name, hidden, width, dtype)?
+            };
+            match part {
+                ProjectionWeight::Q8_0 { bytes: part, .. }
+                | ProjectionWeight::KQuant { bytes: part, .. } => {
+                    bytes.extend_from_slice(&part);
+                }
                 ProjectionWeight::F32(_) => {
-                    return Err(load_error(path, "ssm_qkv q8_0 read returned f32"));
+                    return Err(load_error(path, "ssm_qkv packed read returned f32"));
                 }
             }
         }
-        return Ok(ProjectionWeight::Q8_0 {
-            bytes,
-            inner: hidden,
-            cols: channels,
+        return Ok(if dtype == 8 {
+            ProjectionWeight::Q8_0 {
+                bytes,
+                inner: hidden,
+                cols: channels,
+            }
+        } else {
+            ProjectionWeight::KQuant {
+                dtype,
+                bytes,
+                inner: hidden,
+                cols: channels,
+            }
         });
     }
     let offsets = [0, key_width, 2 * key_width];
@@ -679,25 +800,39 @@ fn split_attention(
         let entry = tensor(path, map, name)?;
         expect_shape(path, entry, &[hidden, width])?;
     }
-    let packable = q8_0_packed_shape(hidden).is_ok();
-    if !packable {
-        for name in [&q_name, &k_name, &v_name] {
-            if map.get(name).is_some_and(|entry| entry.dtype == 8) {
-                stats.q8_0_projection_fallbacks += 1;
+    let dtypes: Vec<u32> = [&q_name, &k_name, &v_name]
+        .iter()
+        .map(|name| tensor(path, map, name).map(|entry| entry.dtype))
+        .collect::<Result<_, _>>()?;
+    let dtype = dtypes[0];
+    let same_packed = dtypes.iter().all(|d| *d == dtype)
+        && packed_block(dtype).is_some_and(|(values, _)| hidden.is_multiple_of(values));
+    if !same_packed {
+        for entry_dtype in dtypes {
+            if packed_block(entry_dtype).is_some_and(|(values, _)| !hidden.is_multiple_of(values)) {
+                match entry_dtype {
+                    8 => stats.q8_0_projection_fallbacks += 1,
+                    _ => stats.kquant_projection_fallbacks += 1,
+                }
             }
         }
     }
-    let all_q8 = [&q_name, &k_name, &v_name]
-        .iter()
-        .all(|name| map.get(name).is_some_and(|entry| entry.dtype == 8));
-    if packable && all_q8 {
-        let row_bytes = hidden / Q8_0_BLOCK_VALUES * Q8_0_BLOCK_BYTES;
+    if same_packed {
+        let (values_per_block, block_bytes) = packed_block(dtype).expect("same_packed");
+        let row_bytes = hidden / values_per_block * block_bytes;
         let chunk = head_dim * row_bytes;
         let packed = |name: &str, width: usize| -> Result<Vec<u8>, LlmError> {
-            match read_packed_q8_0(path, map, name, hidden, width)? {
-                ProjectionWeight::Q8_0 { bytes, .. } => Ok(bytes),
+            let weight = if dtype == 8 {
+                read_packed_q8_0(path, map, name, hidden, width)?
+            } else {
+                read_packed_kquant(path, map, name, hidden, width, dtype)?
+            };
+            match weight {
+                ProjectionWeight::Q8_0 { bytes, .. } | ProjectionWeight::KQuant { bytes, .. } => {
+                    Ok(bytes)
+                }
                 ProjectionWeight::F32(_) => {
-                    Err(load_error(path, "attn_qkv q8_0 read returned f32"))
+                    Err(load_error(path, "attn_qkv packed read returned f32"))
                 }
             }
         };
@@ -711,18 +846,23 @@ fn split_attention(
         }
         qkv_bytes.extend_from_slice(&packed(&k_name, kv_dim)?);
         qkv_bytes.extend_from_slice(&packed(&v_name, kv_dim)?);
-        return Ok((
-            ProjectionWeight::Q8_0 {
-                bytes: qkv_bytes,
-                inner: hidden,
-                cols: proj_width,
-            },
-            ProjectionWeight::Q8_0 {
-                bytes: gate_bytes,
-                inner: hidden,
-                cols: q_width,
-            },
-        ));
+        let wrap = |bytes: Vec<u8>, cols: usize| {
+            if dtype == 8 {
+                ProjectionWeight::Q8_0 {
+                    bytes,
+                    inner: hidden,
+                    cols,
+                }
+            } else {
+                ProjectionWeight::KQuant {
+                    dtype,
+                    bytes,
+                    inner: hidden,
+                    cols,
+                }
+            }
+        };
+        return Ok((wrap(qkv_bytes, proj_width), wrap(gate_bytes, q_width)));
     }
     let q_file = values(path, map, &q_name, &[hidden, 2 * q_width])?;
     let k_file = values(path, map, &k_name, &[hidden, kv_dim])?;
@@ -809,11 +949,12 @@ fn attention_layer(
 
 /// Fuse file-major `ffn_gate` and `ffn_up` into row-major `[hidden, 2 * ffn]`.
 ///
-/// Q8_0 sources with a 32-aligned inner dimension stay packed: the fused file
-/// layout `[2 * ffn, hidden]` is exactly the gate blocks followed by the up
-/// blocks, so no f32 materialization happens. Otherwise the sources are
-/// decoded to f32 for the fuse (fallback, not packed); a Q8_0 source whose
-/// inner dimension is not a whole block is counted in `stats`.
+/// Packed (Q8_0/K-quant) sources with a block-aligned inner dimension stay
+/// packed: the fused file layout `[2 * ffn, hidden]` is exactly the gate
+/// blocks followed by the up blocks, so no f32 materialization happens.
+/// Otherwise the sources are decoded to f32 for the fuse (fallback, not
+/// packed); a packed source whose inner dimension is not a whole block is
+/// counted in `stats`.
 fn fused_gate_up(
     path: &Path,
     map: &GgufMap,
@@ -842,10 +983,11 @@ fn fused_gate_up(
     Ok(ProjectionWeight::F32(fused))
 }
 
-/// Read both FFN halves as packed Q8_0 when possible.
+/// Read both FFN halves as packed (Q8_0/K-quant) when possible.
 ///
-/// `None` when either half is not Q8_0 or the inner dimension is not a whole
-/// block; a block-misaligned Q8_0 half is counted in `stats`.
+/// `None` when either half is not packed-able, the halves carry different
+/// quant dtypes, or the inner dimension is not a whole block; a
+/// block-misaligned packed half is counted in `stats`.
 fn packed_gate_up(
     path: &Path,
     map: &GgufMap,
@@ -855,37 +997,52 @@ fn packed_gate_up(
     ffn: usize,
     stats: &mut Qwen35LoadStats,
 ) -> Result<Option<ProjectionWeight>, LlmError> {
-    let mut packable = 0usize;
-    for name in [gate_name, up_name] {
-        let entry = tensor(path, map, name)?;
-        expect_shape(path, entry, &[hidden, ffn])?;
-        if entry.dtype == 8 {
-            match q8_0_packed_shape(hidden) {
-                Ok(()) => packable += 1,
-                Err(Q8FallbackReason::InnerDimNotMultipleOf32) => {
-                    stats.q8_0_projection_fallbacks += 1;
-                }
-            }
-        }
-    }
-    if packable != 2 {
+    let gate_entry = tensor(path, map, gate_name)?;
+    expect_shape(path, gate_entry, &[hidden, ffn])?;
+    let up_entry = tensor(path, map, up_name)?;
+    expect_shape(path, up_entry, &[hidden, ffn])?;
+    let dtype = gate_entry.dtype;
+    if dtype != up_entry.dtype {
         return Ok(None);
     }
-    let ProjectionWeight::Q8_0 { mut bytes, .. } =
-        read_packed_q8_0(path, map, gate_name, hidden, ffn)?
-    else {
-        return Err(load_error(path, "ffn_gate q8_0 read returned f32"));
+    let Some((values_per_block, _)) = packed_block(dtype) else {
+        return Ok(None);
     };
-    let ProjectionWeight::Q8_0 { bytes: up, .. } =
-        read_packed_q8_0(path, map, up_name, hidden, ffn)?
-    else {
-        return Err(load_error(path, "ffn_up q8_0 read returned f32"));
+    if !hidden.is_multiple_of(values_per_block) {
+        match dtype {
+            8 => stats.q8_0_projection_fallbacks += 2,
+            _ => stats.kquant_projection_fallbacks += 2,
+        }
+        return Ok(None);
+    }
+    let read = |name: &str| -> Result<Vec<u8>, LlmError> {
+        let weight = if dtype == 8 {
+            read_packed_q8_0(path, map, name, hidden, ffn)?
+        } else {
+            read_packed_kquant(path, map, name, hidden, ffn, dtype)?
+        };
+        match weight {
+            ProjectionWeight::Q8_0 { bytes, .. } | ProjectionWeight::KQuant { bytes, .. } => {
+                Ok(bytes)
+            }
+            ProjectionWeight::F32(_) => Err(load_error(path, "ffn packed read returned f32")),
+        }
     };
-    bytes.extend_from_slice(&up);
-    Ok(Some(ProjectionWeight::Q8_0 {
-        bytes,
-        inner: hidden,
-        cols: 2 * ffn,
+    let mut bytes = read(gate_name)?;
+    bytes.extend_from_slice(&read(up_name)?);
+    Ok(Some(if dtype == 8 {
+        ProjectionWeight::Q8_0 {
+            bytes,
+            inner: hidden,
+            cols: 2 * ffn,
+        }
+    } else {
+        ProjectionWeight::KQuant {
+            dtype,
+            bytes,
+            inner: hidden,
+            cols: 2 * ffn,
+        }
     }))
 }
 
@@ -893,7 +1050,7 @@ fn packed_gate_up(
 ///
 /// # Errors
 ///
-/// [`LlmError::Load`] names the overshoot when the f32 weights exceed the
+/// [`LlmError::Load`] names the overshoot when the weights exceed the
 /// 24 GiB device budget ([`weights_bytes`], [`DEVICE_BUDGET_BYTES`]) and
 /// the first missing/mistyped/misshapen metadata
 /// field or tensor, any unsupported ggml dtype (the shared decoder admits
@@ -902,7 +1059,8 @@ pub fn load(path: &Path) -> Result<(Qwen35Model, Qwen35Tokenizer), LlmError> {
     load_with_budget(path, DEVICE_BUDGET_BYTES)
 }
 
-/// f32 residency budget of a single 24 GiB device.
+/// Residency budget of a single 24 GiB device, counted in packed bytes
+/// where weights stay packed (see [`weights_bytes`]).
 pub const DEVICE_BUDGET_BYTES: u64 = 24 << 30;
 
 /// [`load`] against an explicit f32 residency budget in bytes.
@@ -1003,7 +1161,7 @@ pub fn load_with_budget(
     Ok((model, read_tokenizer(&map, path)?))
 }
 
-/// Bytes the decoded weights occupy (f32 = 4/value, Q8_0 packed = 34/32 values).
+/// Bytes the decoded weights occupy (f32 = 4/value, packed = payload bytes).
 #[must_use]
 pub fn weights_bytes(model: &Qwen35Model) -> u64 {
     fn tensor(values: &[f32]) -> u64 {
@@ -1012,7 +1170,7 @@ pub fn weights_bytes(model: &Qwen35Model) -> u64 {
     fn proj(values: &ProjectionWeight) -> u64 {
         match values {
             ProjectionWeight::F32(v) => u64::try_from(v.len()).expect("length fits u64") * 4,
-            ProjectionWeight::Q8_0 { bytes, .. } => {
+            ProjectionWeight::Q8_0 { bytes, .. } | ProjectionWeight::KQuant { bytes, .. } => {
                 u64::try_from(bytes.len()).expect("length fits u64")
             }
         }
@@ -1061,7 +1219,7 @@ fn check_budget(path: &Path, model: &Qwen35Model, budget_bytes: u64) -> Result<(
     Err(load_error(
         path,
         format!(
-            "weights exceed device budget: need ≈{:.1} GiB f32, have {:.1} GiB; requires \
+            "weights exceed device budget: need ≈{:.1} GiB, have {:.1} GiB; requires \
              quantized GPU matmul",
             gib(need),
             gib(budget_bytes)
@@ -1158,7 +1316,7 @@ mod budget_tests {
         match check_budget(path, &model(), 39) {
             Err(LlmError::Load(text)) => assert_eq!(
                 text,
-                "ash-llm m.gguf: weights exceed device budget: need ≈0.0 GiB f32, have 0.0 GiB; \
+                "ash-llm m.gguf: weights exceed device budget: need ≈0.0 GiB, have 0.0 GiB; \
                  requires quantized GPU matmul"
             ),
             other => panic!("expected a named load error, got {other:?}"),
@@ -1200,7 +1358,9 @@ mod budget_tests {
                     "fused file layout is gate rows then up rows"
                 );
             }
-            ProjectionWeight::F32(_) => panic!("expected packed q8_0"),
+            ProjectionWeight::F32(_) | ProjectionWeight::KQuant { .. } => {
+                panic!("expected packed q8_0")
+            }
         }
         assert_eq!(stats.q8_0_projection_fallbacks, 0);
     }
@@ -1246,7 +1406,9 @@ mod budget_tests {
         fn f32_weight(weight: &ProjectionWeight) -> Vec<f32> {
             match weight {
                 ProjectionWeight::F32(values) => values.clone(),
-                ProjectionWeight::Q8_0 { .. } => panic!("expected f32 weight"),
+                ProjectionWeight::Q8_0 { .. } | ProjectionWeight::KQuant { .. } => {
+                    panic!("expected f32 weight")
+                }
             }
         }
         fn load_gdn(path: &Path, geometry: &Qwen35Geometry) -> Result<Qwen35GdnWeights, LlmError> {
@@ -1436,7 +1598,9 @@ mod budget_tests {
         fn f32_weight(weight: &ProjectionWeight) -> Vec<f32> {
             match weight {
                 ProjectionWeight::F32(values) => values.clone(),
-                ProjectionWeight::Q8_0 { .. } => panic!("expected f32 weight"),
+                ProjectionWeight::Q8_0 { .. } | ProjectionWeight::KQuant { .. } => {
+                    panic!("expected f32 weight")
+                }
             }
         }
         let geometry = Qwen35Geometry {
@@ -1536,5 +1700,292 @@ mod budget_tests {
             f32_weight(&split_weights.out),
             f32_weight(&fused_weights.out)
         );
+    }
+
+    /// Q6_K blocks with scale 1.0 and patterned nibbles/scales: every byte
+    /// class is exercised, non-finite scales are easy to inject.
+    fn q6k_bytes(blocks: usize, seed: u8) -> Vec<u8> {
+        let mut out = Vec::with_capacity(blocks * 210);
+        for block in 0..blocks {
+            let base = seed.wrapping_add(u8::try_from(block).expect("small"));
+            for i in 0..128u32 {
+                out.push(
+                    u8::try_from((i.wrapping_mul(7).wrapping_add(u32::from(base))) % 256)
+                        .expect("u8"),
+                );
+            }
+            for i in 0..64u32 {
+                out.push(
+                    u8::try_from((i.wrapping_mul(37).wrapping_add(u32::from(base))) % 256)
+                        .expect("u8"),
+                );
+            }
+            for i in 0..16u32 {
+                out.push(u8::try_from(i % 5 + 1).expect("u8"));
+            }
+            out.extend_from_slice(&0x3C00u16.to_le_bytes());
+        }
+        out
+    }
+
+    fn transpose_file(file: &[f32], input: usize, output: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; file.len()];
+        for row in 0..output {
+            for column in 0..input {
+                out[column * output + row] = file[row * input + column];
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn kquant_matrix_and_gate_up_stay_packed_match_f32_decode() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, kv_str, tensor, write_gguf};
+
+        let scratch = Scratch::new("kquant-matrix");
+        let bytes = q6k_bytes(3, 1);
+        write_gguf(
+            &scratch.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[tensor("w.weight", &[256, 3], 14, bytes.clone())],
+        );
+        let map = GgufMap::read(&scratch.path).expect("gguf map");
+        let mut stats = Qwen35LoadStats::default();
+        let weight = matrix(&scratch.path, &map, "w.weight", 256, 3, &mut stats)
+            .expect("packed k-quant loads");
+        match &weight {
+            ProjectionWeight::KQuant {
+                dtype,
+                bytes: got,
+                inner,
+                cols,
+            } => {
+                assert_eq!((*dtype, *inner, *cols), (14, 256, 3));
+                assert_eq!(*got, bytes);
+            }
+            other => panic!("expected packed q6_k, got {other:?}"),
+        }
+        let file = values(&scratch.path, &map, "w.weight", &[256, 3]).expect("f32 decode");
+        assert_eq!(
+            weight.as_f32_reference().as_ref(),
+            transpose_file(&file, 256, 3).as_slice(),
+            "packed CPU reference equals the f32 decode path"
+        );
+        assert_eq!(stats.kquant_projection_fallbacks, 0);
+
+        let bad = Scratch::new("kquant-bad-scale");
+        let mut bad_bytes = q6k_bytes(1, 7);
+        bad_bytes[208] = 0xFF;
+        bad_bytes[209] = 0x7F;
+        write_gguf(
+            &bad.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[tensor("w.weight", &[256, 1], 14, bad_bytes)],
+        );
+        let map = GgufMap::read(&bad.path).expect("gguf map");
+        let error = matrix(&bad.path, &map, "w.weight", 256, 1, &mut stats)
+            .expect_err("non-finite scale rejected");
+        assert!(
+            error.to_string().contains("q6_k non-finite scale"),
+            "{error}"
+        );
+
+        let geometry = Qwen35Geometry {
+            hidden: 256,
+            ffn_width: 2,
+            ..model().geometry
+        };
+        let gate = q6k_bytes(2, 3);
+        let up = q6k_bytes(2, 40);
+        let fused_scratch = Scratch::new("kquant-gate-up");
+        write_gguf(
+            &fused_scratch.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[
+                tensor("blk.0.ffn_gate.weight", &[256, 2], 14, gate.clone()),
+                tensor("blk.0.ffn_up.weight", &[256, 2], 14, up.clone()),
+            ],
+        );
+        let map = GgufMap::read(&fused_scratch.path).expect("gguf map");
+        let fused = fused_gate_up(&fused_scratch.path, &map, 0, &geometry, &mut stats)
+            .expect("packed fuse");
+        match &fused {
+            ProjectionWeight::KQuant {
+                dtype,
+                bytes: got,
+                inner,
+                cols,
+            } => {
+                assert_eq!((*dtype, *inner, *cols), (14, 256, 4));
+                let mut expected = gate;
+                expected.extend_from_slice(&up);
+                assert_eq!(*got, expected, "fused layout is gate blocks then up blocks");
+            }
+            other => panic!("expected packed q6_k fuse, got {other:?}"),
+        }
+        let gate_file = values(
+            &fused_scratch.path,
+            &map,
+            "blk.0.ffn_gate.weight",
+            &[256, 2],
+        )
+        .expect("gate decode");
+        let up_file =
+            values(&fused_scratch.path, &map, "blk.0.ffn_up.weight", &[256, 2]).expect("up decode");
+        let mut file = gate_file;
+        file.extend_from_slice(&up_file);
+        assert_eq!(
+            fused.as_f32_reference().as_ref(),
+            transpose_file(&file, 256, 4).as_slice()
+        );
+    }
+
+    #[test]
+    fn real_shape_kquant_geometry_fits_device_budget() {
+        // Heretic Qwen3.5-9B Q4_K_M shapes (verified via the GGUF reader):
+        // hidden 4096, ffn 12288, 32 layers (24 GDN + 8 attention), vocab
+        // 248320. Per-layer dtypes: GDN qkv/gate/out Q4_K, ffn_down Q6_K;
+        // attention split q/k/v is mixed-dtype (Q4_K/Q4_K/Q5_K) so qkv+gate
+        // fuse to f32, attn_output Q4_K, ffn_down Q4_K; embedding stays f32;
+        // untied output head Q6_K.
+        fn packed(dtype: u32, elems: u64) -> u64 {
+            let (values, bytes) = crate::checkpoint::row_block(dtype).expect("k-quant dtype");
+            elems / u64::try_from(values).expect("fits") * u64::try_from(bytes).expect("fits")
+        }
+        let (hidden, ffn, vocab) = (4096u64, 12_288u64, 248_320u64);
+        let gdn_packed = packed(12, hidden * 8192)
+            + packed(12, hidden * 4096)
+            + 2 * packed(12, hidden * 32)
+            + packed(12, hidden * 4096)
+            + packed(12, hidden * 2 * ffn)
+            + packed(14, ffn * hidden)
+            + 4 * 8192 * 4;
+        let gdn_f32 = (hidden * 8192
+            + hidden * 4096
+            + 2 * hidden * 32
+            + hidden * 4096
+            + hidden * 2 * ffn
+            + ffn * hidden
+            + 4 * 8192)
+            * 4;
+        let attn_packed = (hidden * 6144 + hidden * 4096) * 4
+            + packed(12, hidden * 4096)
+            + packed(12, hidden * 2 * ffn)
+            + packed(12, ffn * hidden);
+        let attn_f32 =
+            (hidden * 6144 + hidden * 4096 + hidden * 4096 + hidden * 2 * ffn + ffn * hidden) * 4;
+        let packed_total =
+            24 * gdn_packed + 8 * attn_packed + vocab * hidden * 4 + packed(14, hidden * vocab);
+        let f32_total = 24 * gdn_f32 + 8 * attn_f32 + 2 * vocab * hidden * 4;
+        assert!(
+            f32_total > 33 << 30,
+            "pre-fix f32 materialization is the reported ~33.4 GiB: {f32_total}"
+        );
+        assert!(
+            packed_total < DEVICE_BUDGET_BYTES,
+            "packed residency fits the 24 GiB device budget: {packed_total}"
+        );
+        assert!(packed_total < 12 << 30, "packed total {packed_total}");
+    }
+
+    #[test]
+    fn gguf_chatml_specials_register_and_render() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{
+            Scratch, kv_str, kv_str_array, kv_u32, tensor, write_gguf,
+        };
+        use crate::tokenizer::{ChatMessage, ChatRole};
+
+        // GPT-2 byte alphabet: newline is U+010A.
+        let tokens: Vec<&str> = vec![
+            "<|endoftext|>",
+            "<|im_start|>",
+            "<|im_end|>",
+            "u",
+            "s",
+            "e",
+            "r",
+            "\u{010A}",
+            "h",
+            "i",
+            "l",
+            "o",
+            "a",
+            "t",
+            "n",
+            "y",
+            "m",
+        ];
+        let scratch = Scratch::new("chatml-specials");
+        write_gguf(
+            &scratch.path,
+            &[
+                kv_str("general.architecture", ARCHITECTURE),
+                kv_str("tokenizer.ggml.model", "gpt2"),
+                kv_str("tokenizer.ggml.pre", "qwen35"),
+                kv_str_array(TOKENS_KEY, &tokens),
+                kv_str_array(MERGES_KEY, &[]),
+                kv_u32("tokenizer.ggml.eos_token_id", 0),
+            ],
+            &[tensor("token_embd.weight", &[1], 0, vec![0; 4])],
+        );
+        let map = GgufMap::read(&scratch.path).expect("gguf map");
+        let loaded = read_tokenizer(&map, &scratch.path).expect("chatml tokenizer loads");
+        assert_eq!(loaded.tokenizer.special_id("im_start"), Some(1));
+        assert_eq!(loaded.tokenizer.special_id("im_end"), Some(2));
+        assert_eq!(loaded.eos, vec![0, 2], "im_end stops generation");
+        let messages = [ChatMessage {
+            role: ChatRole::User,
+            content: "hi".to_owned(),
+        }];
+        let encoded = loaded
+            .tokenizer
+            .apply_chat_template(&messages, 4096)
+            .expect("chatml renders");
+        let enc = |text: &str| {
+            loaded
+                .tokenizer
+                .encode(text, 4096)
+                .expect("encode part")
+                .ids
+        };
+        let mut expected = vec![1];
+        expected.extend(enc("user\n"));
+        expected.extend(enc("hi"));
+        expected.push(2);
+        expected.extend(enc("\n"));
+        expected.push(1);
+        expected.extend(enc("assistant\n"));
+        assert_eq!(encoded.ids, expected);
+    }
+
+    #[test]
+    fn gguf_chatml_eos_same_id_as_im_end_loads() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{
+            Scratch, kv_str, kv_str_array, kv_u32, tensor, write_gguf,
+        };
+
+        // Real Qwen GGUFs: eos_token_id points at <|im_end|> itself.
+        let tokens: Vec<&str> = vec!["<|endoftext|>", "<|im_start|>", "<|im_end|>", "u"];
+        let scratch = Scratch::new("chatml-eos-alias");
+        write_gguf(
+            &scratch.path,
+            &[
+                kv_str("general.architecture", ARCHITECTURE),
+                kv_str("tokenizer.ggml.model", "gpt2"),
+                kv_str("tokenizer.ggml.pre", "qwen35"),
+                kv_str_array(TOKENS_KEY, &tokens),
+                kv_str_array(MERGES_KEY, &[]),
+                kv_u32("tokenizer.ggml.eos_token_id", 2),
+            ],
+            &[tensor("token_embd.weight", &[1], 0, vec![0; 4])],
+        );
+        let map = GgufMap::read(&scratch.path).expect("gguf map");
+        let loaded = read_tokenizer(&map, &scratch.path).expect("eos/im_end alias loads");
+        assert_eq!(loaded.tokenizer.special_id("eos"), Some(2));
+        assert_eq!(loaded.tokenizer.special_id("im_end"), Some(2));
+        assert_eq!(loaded.eos, vec![2]);
     }
 }

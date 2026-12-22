@@ -147,23 +147,17 @@ pub fn project_logits_gpu(
     matmul: &MatMul,
 ) -> Result<Vec<f32>, VkError> {
     let (rows, vocab, hidden) = projection_dims(hidden_rows, geometry, weights)?;
-    let out = match &weights.output_head {
-        Some(super::ProjectionWeight::Q8_0 { bytes, .. }) => {
-            matmul.run_q8_0(hidden_rows, bytes, rows, hidden, vocab)?
-        }
-        Some(super::ProjectionWeight::F32(head_w)) => {
-            require_len(
-                head_w.len(),
-                area(hidden, vocab, "output_head")?,
-                "output_head",
-            )?;
-            require_finite(head_w, "output_head")?;
-            matmul.run(hidden_rows, head_w, rows, hidden, vocab)?
-        }
-        None => {
-            let head = head_rhs(hidden, vocab, weights)?;
-            matmul.run(hidden_rows, &head, rows, hidden, vocab)?
-        }
+    let out = if let Some(head_w) = &weights.output_head {
+        require_len(
+            head_w.len(),
+            area(hidden, vocab, "output_head")?,
+            "output_head",
+        )?;
+        head_w.require_finite("output_head")?;
+        head_w.run_packed(matmul, hidden_rows, rows, hidden, vocab)?
+    } else {
+        let head = head_rhs(hidden, vocab, weights)?;
+        matmul.run(hidden_rows, &head, rows, hidden, vocab)?
     };
     require_finite(&out, "logits")?;
     Ok(out)
@@ -179,23 +173,17 @@ pub fn prepare_logits(
     device: Arc<VulkanDevice>,
 ) -> Result<PreparedMatMul, VkError> {
     let (vocab, hidden) = geometry_dims(geometry, weights)?;
-    match &weights.output_head {
-        Some(super::ProjectionWeight::Q8_0 { bytes, .. }) => {
-            PreparedMatMul::resident_q8_0(device, bytes, hidden, vocab)
-        }
-        Some(super::ProjectionWeight::F32(head_w)) => {
-            require_len(
-                head_w.len(),
-                area(hidden, vocab, "output_head")?,
-                "output_head",
-            )?;
-            require_finite(head_w, "output_head")?;
-            PreparedMatMul::resident(device, head_w, hidden, vocab)
-        }
-        None => {
-            let head = head_rhs(hidden, vocab, weights)?;
-            PreparedMatMul::resident(device, &head, hidden, vocab)
-        }
+    if let Some(head_w) = &weights.output_head {
+        require_len(
+            head_w.len(),
+            area(hidden, vocab, "output_head")?,
+            "output_head",
+        )?;
+        head_w.require_finite("output_head")?;
+        head_w.resident_packed(device, hidden, vocab)
+    } else {
+        let head = head_rhs(hidden, vocab, weights)?;
+        PreparedMatMul::resident(device, &head, hidden, vocab)
     }
 }
 

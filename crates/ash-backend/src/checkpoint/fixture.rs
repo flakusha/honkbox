@@ -99,6 +99,15 @@ pub(crate) fn kv_u64_array(key: &str, values: &[u64]) -> Kv {
     array(key, 10, values.len() as u64, bytes)
 }
 
+#[allow(dead_code)]
+pub(crate) fn kv_str_array(key: &str, values: &[&str]) -> Kv {
+    let mut bytes = Vec::new();
+    for value in values {
+        string(&mut bytes, value);
+    }
+    array(key, 8, values.len() as u64, bytes)
+}
+
 pub(crate) fn tensor(name: &str, dims: &[u64], dtype: u32, payload: Vec<u8>) -> Tensor {
     Tensor {
         name: name.to_owned(),
