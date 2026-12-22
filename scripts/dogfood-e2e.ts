@@ -1670,7 +1670,8 @@ async function runAshLegs(
   const exit = await cli.exited;
   clearTimeout(timer);
   const wallMs = Math.round(performance.now() - started);
-  const stderr = (await new Response(cli.stderr).text()).slice(0, 2000);
+  // Tail, not head: kernel-seed spam precedes the failure line.
+  const stderr = (await new Response(cli.stderr).text()).slice(-2000);
   const stdout = await new Response(cli.stdout).text();
   let artifactDetail = "no bundle dir on stdout";
 
