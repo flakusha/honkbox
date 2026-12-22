@@ -899,6 +899,9 @@ fn tagged_entry(mut entry: ModelCatalogEntry, base: &str) -> ModelCatalogEntry {
         tensor_count: 0,
         dtypes: Vec::new(),
         base_model: Some(base.to_owned()),
+        family_id: None,
+        quant_label: None,
+        probe_state: honkbox_api_types::ProbeState::Ok,
     }));
     entry
 }
@@ -969,6 +972,7 @@ async fn edits_lora_checksum_mismatch_is_409_and_unknown_provenance_is_412() {
         path: std::path::PathBuf::from("/models/loras/unknown.safetensors"),
         bytes: 1,
         metadata: None,
+        detection: None,
         components: Vec::new(),
     };
     let record = routes::provenance::record_for(&registry_entry);

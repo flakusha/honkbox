@@ -181,6 +181,138 @@ pub enum ModelFileMetadata {
     Safetensors(SafetensorsMetadata),
 }
 
+/// How much of a weight file's header the one probe pass could read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeState {
+    /// Header read completely: every metadata KV walked.
+    Ok,
+    /// Container recognized but the KV walk stopped early (truncated or
+    /// malformed value, or the KV cap): what was read is kept.
+    Partial,
+    /// Probeable extension but no usable header: unreadable file, bad magic,
+    /// unsupported version, or a truncated prologue.
+    Failed,
+    /// Not a container this probe understands (e.g. `.onnx`, `.bin`).
+    UnsupportedContainer,
+}
+
+/// Where a canonical family id came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FamilySource {
+    /// GGUF `general.architecture`.
+    Header,
+    /// Safetensors tensor names.
+    TensorKeys,
+    /// Safetensors tensor shapes.
+    TensorShapes,
+    /// Safetensors `__metadata__` base-model tag.
+    MetadataTag,
+    /// File name (untrusted; never used for the data field).
+    Filename,
+}
+
+/// Where a quant label came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuantSource {
+    /// GGUF `general.file_type` (nominal).
+    FileType,
+    /// Dominant safetensors tensor dtype.
+    Dtypes,
+    /// File-name suffix (untrusted; only when the header has no `file_type`).
+    NameSuffix,
+}
+
+/// Deterministic detection summary derived from the existing one-probe pass:
+/// every field is verbatim header truth or an honest `None`, never a guess.
+/// Carried on [`crate::CatalogEntry`] beside the modality kind.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Detection {
+    /// `"gguf"`, `"safetensors"`, or `"other"`: the container the probe
+    /// attempted (from extension or content sniff), even when it failed.
+    pub format: &'static str,
+    /// Verbatim architecture string (GGUF `general.architecture`, or the
+    /// safetensors base-model tag); never normalized away.
+    pub arch_raw: Option<String>,
+    /// Canonical lowercase family id; `None` = unknown honestly.
+    pub family_id: Option<&'static str>,
+    /// Evidence that produced `family_id`.
+    pub family_source: Option<FamilySource>,
+    /// Nominal quant label (GGUF `file_type` transcription, or dominant
+    /// safetensors dtype); a label, never loadability proof.
+    pub quant_label: Option<String>,
+    /// Evidence that produced `quant_label`.
+    pub quant_source: Option<QuantSource>,
+    /// Distinct tensor dtype names (safetensors today; GGUF numeric ids stay
+    /// on [`GgufMetadata::tensor_dtypes`] for the ash quant leg).
+    pub tensor_dtypes: Vec<String>,
+    /// How much of the header this probe read.
+    pub probe_state: ProbeState,
+    /// `<arch>.block_count`, when present.
+    pub block_count: Option<u32>,
+    /// `<arch>.context_length`, when present.
+    pub context_length: Option<u64>,
+    /// Parameter count in billions, only when honestly derivable from the
+    /// header. No formula today (vocab/embedding keys are not captured), so
+    /// it stays `None` rather than being estimated from bytes.
+    pub params_b: Option<f64>,
+}
+
+impl Detection {
+    /// Derive the detection summary from one probe result. `format` is the
+    /// container the probe attempted (extension or sniff hit), so a failed
+    /// header still reports what was tried.
+    #[must_use]
+    pub fn from_probe(
+        metadata: Option<&ModelFileMetadata>,
+        probe_state: ProbeState,
+        format: &'static str,
+    ) -> Self {
+        let family_id = metadata.and_then(ModelFileMetadata::family_id);
+        let family_source = family_id.and(match metadata {
+            Some(ModelFileMetadata::Gguf(_)) => Some(FamilySource::Header),
+            Some(ModelFileMetadata::Safetensors(_)) => Some(FamilySource::MetadataTag),
+            None => None,
+        });
+        let quant_label = metadata.and_then(ModelFileMetadata::quant_label);
+        let quant_source = quant_label.as_ref().and_then(|_| match metadata {
+            Some(ModelFileMetadata::Gguf(gguf)) if gguf.file_type.is_some() => {
+                Some(QuantSource::FileType)
+            }
+            Some(ModelFileMetadata::Safetensors(_)) => Some(QuantSource::Dtypes),
+            _ => None,
+        });
+        let tensor_dtypes = match metadata {
+            Some(ModelFileMetadata::Safetensors(st)) => st.dtypes.clone(),
+            _ => Vec::new(),
+        };
+        let (block_count, context_length) = match metadata {
+            Some(ModelFileMetadata::Gguf(gguf)) => (
+                gguf.arch.as_ref().and_then(|arch| arch.block_count),
+                gguf.context_length,
+            ),
+            _ => (None, None),
+        };
+        Self {
+            format,
+            arch_raw: metadata
+                .and_then(ModelFileMetadata::arch_raw)
+                .map(str::to_owned),
+            family_id,
+            family_source,
+            quant_label,
+            quant_source,
+            tensor_dtypes,
+            probe_state,
+            block_count,
+            context_length,
+            params_b: None,
+        }
+    }
+}
+
 /// Canonical architecture family id for a raw `general.architecture`
 /// string: lowercase + trim, then exact match against the known table
 /// (Appendix B of the discovery plan). Unlisted values (e.g. a future
@@ -293,22 +425,30 @@ impl ModelFileMetadata {
 /// Probe one weight file header plus the optional classifier tensor-name view:
 /// probed metadata and (safetensors only) names from the same header read.
 /// One header read serves both so catalog builds never parse a header twice;
-/// non-image roots skip the tensor-name allocations.
+/// non-image roots skip the tensor-name allocations. The third value is how
+/// complete the header read was (see [`ProbeState`]).
 pub(crate) fn probe_with_tensors(
     path: &Path,
     ext: &str,
     with_tensors: bool,
-) -> (Option<ModelFileMetadata>, Vec<String>) {
+) -> (Option<ModelFileMetadata>, Vec<String>, ProbeState) {
     match ext {
-        "gguf" => (probe_gguf(path).map(ModelFileMetadata::Gguf), Vec::new()),
+        "gguf" => {
+            let (metadata, state) = probe_gguf_state(path);
+            (metadata.map(ModelFileMetadata::Gguf), Vec::new(), state)
+        }
         "safetensors" => match read_safetensors_header(path) {
             Some(header) => {
                 let (metadata, tensors) = summarize_safetensors(&header, with_tensors);
-                (Some(ModelFileMetadata::Safetensors(metadata)), tensors)
+                (
+                    Some(ModelFileMetadata::Safetensors(metadata)),
+                    tensors,
+                    ProbeState::Ok,
+                )
             }
-            None => (None, Vec::new()),
+            None => (None, Vec::new(), ProbeState::Failed),
         },
-        _ => (None, Vec::new()),
+        _ => (None, Vec::new(), ProbeState::UnsupportedContainer),
     }
 }
 
@@ -417,20 +557,25 @@ fn skip_gguf_value(file: &mut std::fs::File, value_type: u32, depth: u8) -> Opti
 
 /// Parse the GGUF prologue and walk metadata KVs until the wanted values are
 /// captured, the KV cap is hit, or the walk breaks on malformed data.
-/// Prologue failures yield `None`; walk failures keep what was read.
-fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
-    let mut file = std::fs::File::open(path).ok()?;
+/// Returns what was read plus how complete the read was: prologue failures
+/// are `Failed`, an early walk stop is `Partial`, a full walk is `Ok`.
+fn probe_gguf_state(path: &Path) -> (Option<GgufMetadata>, ProbeState) {
+    let Some(mut file) = std::fs::File::open(path).ok() else {
+        return (None, ProbeState::Failed);
+    };
     let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).ok()?;
-    if magic != GGUF_MAGIC {
-        return None;
+    if file.read_exact(&mut magic).is_err() || magic != GGUF_MAGIC {
+        return (None, ProbeState::Failed);
     }
-    let version = read_u32(&mut file)?;
+    let Some(version) = read_u32(&mut file) else {
+        return (None, ProbeState::Failed);
+    };
     if version == 0 || version > GGUF_MAX_VERSION {
-        return None;
+        return (None, ProbeState::Failed);
     }
-    let tensor_count = read_u64(&mut file)?;
-    let kv_total = read_u64(&mut file)?;
+    let (Some(tensor_count), Some(kv_total)) = (read_u64(&mut file), read_u64(&mut file)) else {
+        return (None, ProbeState::Failed);
+    };
     let mut arch = ArchMetadata::default();
     let mut geometry = Geometry::default();
     let kvs = read_gguf_kvs(&mut file, kv_total, &mut arch, &mut geometry);
@@ -444,7 +589,14 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
         first_tensor_block: first_block,
         ..arch
     };
-    Some(GgufMetadata {
+    // A capped or broken KV walk leaves the cursor short of the tensor infos:
+    // the header is partially read, and what was captured stays.
+    let state = if kvs.tensor_infos_reachable {
+        ProbeState::Ok
+    } else {
+        ProbeState::Partial
+    };
+    let metadata = GgufMetadata {
         version,
         tensor_count,
         name: kvs.name,
@@ -456,7 +608,14 @@ fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
         arch: (arch != ArchMetadata::default()).then_some(arch),
         geometry: (geometry != Geometry::default()).then_some(geometry),
         tensor_dtypes,
-    })
+    };
+    (Some(metadata), state)
+}
+
+/// Header summary only (probe state dropped): callers that just want the
+/// truth from one read.
+fn probe_gguf(path: &Path) -> Option<GgufMetadata> {
+    probe_gguf_state(path).0
 }
 
 #[derive(Default)]

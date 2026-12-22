@@ -78,11 +78,13 @@ fn fit_report_for_entry(
 ) -> ModelFitReport {
     let architecture = entry.metadata.as_ref().and_then(|meta| match meta {
         honkbox_api_types::ModelMetadata::Gguf(gguf) => gguf.architecture.clone(),
-        honkbox_api_types::ModelMetadata::Safetensors(_) => None,
+        honkbox_api_types::ModelMetadata::Safetensors(_)
+        | honkbox_api_types::ModelMetadata::Unreadable(_) => None,
     });
     let context_length = entry.metadata.as_ref().and_then(|meta| match meta {
         honkbox_api_types::ModelMetadata::Gguf(gguf) => gguf.context_length,
-        honkbox_api_types::ModelMetadata::Safetensors(_) => None,
+        honkbox_api_types::ModelMetadata::Safetensors(_)
+        | honkbox_api_types::ModelMetadata::Unreadable(_) => None,
     });
     let quantization =
         honkbox_registry::probe_quant_label(std::path::Path::new(&entry.path)).map(str::to_owned);

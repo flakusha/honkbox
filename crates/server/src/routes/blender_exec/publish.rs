@@ -196,9 +196,12 @@ fn stage_and_publish(
             .to_string();
         crate::routes::job_content::validate_content_name(&name)
             .map_err(|_| "the recipe produced an unsafe artifact name".to_string())?;
-        // The preview is the one artifact the bundle keeps in another
-        // container: Blender writes PNG, the bundle keeps webp.
-        let (name, bytes, content_type) = if artifact.kind == "preview" {
+        // Consumer-facing images leave the bundle in one container: the
+        // turntable preview and every thumbnail are lossless webp (Blender
+        // writes PNG), while bake data maps keep the PNG Godot imports as
+        // data and models keep their own format.
+        let webp_container = matches!(artifact.kind.as_str(), "preview" | "thumbnail");
+        let (name, bytes, content_type) = if webp_container {
             let webp = to_webp(&artifact.path)?;
             let name = format!("{}.webp", name.trim_end_matches(".png"));
             crate::jobs::write_atomic(staged, &name, &webp)
@@ -320,7 +323,8 @@ fn manifest_record(
     })
 }
 
-/// The preview PNG as webp: Blender writes PNG, the bundle keeps webp.
+/// A consumer-facing image (preview or thumbnail) as lossless webp: Blender
+/// writes PNG, the bundle keeps webp for everything the browser displays.
 fn to_webp(path: &Path) -> Result<Vec<u8>, String> {
     let bytes =
         std::fs::read(path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;

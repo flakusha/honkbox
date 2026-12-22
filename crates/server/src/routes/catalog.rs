@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use honkbox_api_types::{
     GgufMetadata, ModelCapabilities, ModelCatalog, ModelCatalogEntry, ModelComponent, ModelKind,
-    ModelMetadata, ModelModalities, SafetensorsMetadata,
+    ModelMetadata, ModelModalities, ProbeState, SafetensorsMetadata, UnreadableMetadata,
 };
 use tokio::sync::Notify;
 
@@ -332,7 +332,7 @@ pub(super) fn catalog_entry(
         category: entry.category,
         path: entry.path.display().to_string(),
         bytes: entry.bytes,
-        metadata: entry.metadata.map(catalog_metadata),
+        metadata: catalog_metadata(entry.metadata, entry.detection.as_ref()),
         provenance: entry_provenance,
         components: entry
             .components
@@ -408,22 +408,72 @@ fn modality_for(kind: ModelKind, capabilities: ModelCapabilities) -> ModelModali
     }
 }
 
-/// Registry header metadata → response DTO (part of the registry→wire mapping).
-fn catalog_metadata(metadata: honkbox_registry::ModelFileMetadata) -> ModelMetadata {
+/// Probe-state vocabulary mapped into the wire DTO.
+fn probe_state(state: honkbox_registry::ProbeState) -> ProbeState {
+    match state {
+        honkbox_registry::ProbeState::Ok => ProbeState::Ok,
+        honkbox_registry::ProbeState::Partial => ProbeState::Partial,
+        honkbox_registry::ProbeState::Failed => ProbeState::Failed,
+        honkbox_registry::ProbeState::UnsupportedContainer => ProbeState::UnsupportedContainer,
+    }
+}
+
+/// Registry header metadata → response DTO (part of the registry→wire
+/// mapping). `detection` supplies the probe state and canonical family the
+/// header metadata no longer drops; a corrupt header of a probeable
+/// container still surfaces an explicit `unreadable` object instead of a
+/// bare `null`.
+fn catalog_metadata(
+    metadata: Option<honkbox_registry::ModelFileMetadata>,
+    detection: Option<&honkbox_registry::Detection>,
+) -> Option<ModelMetadata> {
+    let state = detection.map_or(ProbeState::Ok, |d| probe_state(d.probe_state));
+    let family_id = detection
+        .and_then(|d| d.family_id)
+        .or_else(|| {
+            metadata
+                .as_ref()
+                .and_then(honkbox_registry::ModelFileMetadata::family_id)
+        })
+        .map(str::to_owned);
+    let quant_label = metadata
+        .as_ref()
+        .and_then(honkbox_registry::ModelFileMetadata::quant_label);
     match metadata {
-        honkbox_registry::ModelFileMetadata::Gguf(meta) => ModelMetadata::Gguf(GgufMetadata {
-            version: meta.version,
-            tensor_count: meta.tensor_count,
-            name: meta.name,
-            architecture: meta.architecture,
-            context_length: meta.context_length,
-        }),
-        honkbox_registry::ModelFileMetadata::Safetensors(meta) => {
-            ModelMetadata::Safetensors(SafetensorsMetadata {
+        Some(honkbox_registry::ModelFileMetadata::Gguf(meta)) => {
+            Some(ModelMetadata::Gguf(GgufMetadata {
+                version: meta.version,
+                tensor_count: meta.tensor_count,
+                name: meta.name,
+                architecture: meta.architecture,
+                context_length: meta.context_length,
+                file_type: meta.file_type,
+                quant_label,
+                quantization_version: meta.quantization_version,
+                general_type: meta.general_type,
+                family_id,
+                probe_state: state,
+            }))
+        }
+        Some(honkbox_registry::ModelFileMetadata::Safetensors(meta)) => {
+            Some(ModelMetadata::Safetensors(SafetensorsMetadata {
                 tensor_count: meta.tensor_count,
                 dtypes: meta.dtypes,
                 base_model: meta.base_model,
-            })
+                family_id,
+                quant_label,
+                probe_state: state,
+            }))
         }
+        // Cached entries are not probed: no metadata, no state to claim.
+        None => match detection {
+            Some(d) if d.probe_state == honkbox_registry::ProbeState::Failed => {
+                Some(ModelMetadata::Unreadable(UnreadableMetadata {
+                    container: d.format.to_owned(),
+                    probe_state: state,
+                }))
+            }
+            _ => None,
+        },
     }
 }

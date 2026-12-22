@@ -40,8 +40,8 @@ pub use metadata::canonical_family_id;
 pub use metadata::probe_model_file;
 pub use metadata::probe_quant_label;
 pub use metadata::{
-    ArchMetadata, Geometry, GgufMetadata, ModelFileMetadata, SafetensorsMetadata,
-    probe_tensor_count,
+    ArchMetadata, Detection, FamilySource, Geometry, GgufMetadata, ModelFileMetadata, ProbeState,
+    QuantSource, SafetensorsMetadata, probe_tensor_count,
 };
 pub use provenance::{
     CONVERTER_REVISION_MISMATCH, Confidence, ConversionProvenance, CuratedIdentity, IdentityStatus,
@@ -270,6 +270,11 @@ pub struct CatalogEntry {
     /// entry then IS the set: `path` is part 1, `bytes` the sum of all parts).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<split_gguf::SplitGgufComponent>,
+    /// Deterministic arch/quant/probe-state summary from the same one header
+    /// read as `metadata` (see [`metadata::Detection`]); `None` for entries
+    /// that were not probed in this process (e.g. SQLite-cached offline rows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detection: Option<metadata::Detection>,
 }
 
 impl CatalogEntry {
@@ -312,8 +317,14 @@ impl From<&FoundModel> for CatalogEntry {
         let sniffed = !matches!(ext.as_str(), "gguf" | "safetensors");
         let sniff_hit = sniffed.then(|| metadata::sniff_format(&m.path)).flatten();
         let probe_ext = sniff_hit.unwrap_or(&ext);
-        let (metadata, tensors) =
+        let (metadata, tensors, probe_state) =
             metadata::probe_with_tensors(&m.path, probe_ext, m.root == RootKind::Comfy);
+        let format = match probe_ext {
+            "gguf" => "gguf",
+            "safetensors" => "safetensors",
+            _ => "other",
+        };
+        let detection = metadata::Detection::from_probe(metadata.as_ref(), probe_state, format);
         Self {
             slug: m.slug.clone(),
             kind: classify_kind(
@@ -328,6 +339,7 @@ impl From<&FoundModel> for CatalogEntry {
             path: m.path.clone(),
             bytes: m.bytes,
             metadata,
+            detection: Some(detection),
             components: m.components.clone(),
         }
     }

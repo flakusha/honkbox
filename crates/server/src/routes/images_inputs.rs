@@ -12,7 +12,7 @@ use honkbox_api_types::{
     is_known_base_model,
 };
 
-use super::images_recipe::{ImageRecipe, validate_hires_fix, validate_recipe};
+use super::images_recipe::{ImageRecipe, validate_hires_fix, validate_recipe, validate_vae_tiling};
 
 /// Explicit minors-facing prompts are refused on every image path. The list
 /// is deliberately tiny and phrase-based: whole-token matching keeps benign
@@ -217,7 +217,7 @@ pub(super) fn validate_images_request(
             "images n outside [1, 4]; clamping (never rejected)"
         );
     }
-    let recipe = validate_recipe(
+    let mut recipe = validate_recipe(
         req.recipe.as_deref(),
         req.sampler.as_deref(),
         req.scheduler.as_deref(),
@@ -226,6 +226,9 @@ pub(super) fn validate_images_request(
         req.seed,
         req.steps,
     )?;
+    // VAE tiling is a generations-only request field resolved after the
+    // recipe so the effective policy travels with it (applied + recorded).
+    recipe.vae_tiling = validate_vae_tiling(req.vae_tiling.as_ref())?;
     let hires = validate_hires_fix(req.hires_fix.as_ref(), (width, height))?;
     // Output container: the registry is the source of truth (omitted =
     // PNG); unknown names are a named 400 listing the registry-derived

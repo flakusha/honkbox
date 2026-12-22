@@ -400,6 +400,116 @@ fn a_bake_job_publishes_the_bake_sidecar_with_roles_and_colorspaces() {
     );
 }
 
+/// A decodable PNG: the webp conversion decodes pixels, so a header stub is
+/// not enough for it.
+fn real_png(width: u32, height: u32) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(
+            &vec![0_u8; (width * height * 4) as usize],
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .expect("encode png");
+    bytes
+}
+
+/// Consumer-facing images leave the bundle in one container: the turntable
+/// preview and every thumbnail are lossless webp, while bake data maps keep
+/// Blender's PNG (Godot imports them as data) and models keep their format.
+#[test]
+fn consumer_images_are_published_as_webp_and_data_maps_stay_png() {
+    let root = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-blender-container-{}", ulid::Ulid::new()));
+    let _cleanup = TempRoot(root.clone());
+    let bundle = root.join("bundle");
+    let staging = bundle.join(".staging");
+    std::fs::create_dir_all(&staging).expect("staging dir");
+    let map = staging.join("output_color.png");
+    std::fs::write(&map, real_png(4, 4)).expect("map png");
+    let preview = staging.join("output_turntable.png");
+    std::fs::write(&preview, real_png(4, 4)).expect("preview png");
+    let still = staging.join("output_thumbnail.png");
+    std::fs::write(&still, real_png(4, 4)).expect("thumbnail still");
+    let frame = staging.join("output_thumbnail_00.png");
+    std::fs::write(&frame, real_png(4, 4)).expect("thumbnail frame");
+    let model = staging.join("output.glb");
+    std::fs::write(&model, b"glb-bytes").expect("model");
+    let manifest = test_manifest(vec![
+        AssetArtifact {
+            path: map,
+            kind: "map".to_owned(),
+            bytes: 4,
+            sha256: "a".repeat(64),
+        },
+        AssetArtifact {
+            path: preview,
+            kind: "preview".to_owned(),
+            bytes: 4,
+            sha256: "b".repeat(64),
+        },
+        AssetArtifact {
+            path: still,
+            kind: "thumbnail".to_owned(),
+            bytes: 4,
+            sha256: "c".repeat(64),
+        },
+        AssetArtifact {
+            path: frame,
+            kind: "thumbnail".to_owned(),
+            bytes: 4,
+            sha256: "d".repeat(64),
+        },
+        AssetArtifact {
+            path: model,
+            kind: "model".to_owned(),
+            bytes: 8,
+            sha256: "e".repeat(64),
+        },
+    ]);
+    let plan = JobPlan {
+        stages: Vec::new(),
+        echo: vec![BlenderStage::Thumbnail {
+            frames: 1,
+            resolution: 4,
+        }],
+        input: PathBuf::from("mesh.glb"),
+        format: MeshFormat::Glb,
+        input_id: "a".repeat(64),
+        prefix: "output".to_owned(),
+        seed: 7,
+        timeout: Duration::from_secs(600),
+        max_output_bytes: 4096,
+        artifacts: Arc::new(crate::artifacts::Registry::new(Some(root.clone()), 10_000)),
+        job_id: "01J00000000000000000000000".to_owned(),
+    };
+    publish(&plan, &bundle, Outcome::Done(manifest), |_| Ok(())).expect("publish bundle");
+    for name in [
+        "output_turntable.webp",
+        "output_thumbnail.webp",
+        "output_thumbnail_00.webp",
+    ] {
+        let bytes = std::fs::read(bundle.join(name)).unwrap_or_else(|_| panic!("{name} missing"));
+        assert_eq!(&bytes[..4], b"RIFF", "{name} is not a RIFF container");
+        assert_eq!(&bytes[8..12], b"WEBP", "{name} is not webp");
+        assert!(
+            !bundle.join(name.replace(".webp", ".png")).exists(),
+            "{name}: the PNG must not be published beside it"
+        );
+    }
+    assert!(
+        bundle.join("output_color.png").exists(),
+        "data maps stay PNG"
+    );
+    assert!(
+        bundle.join("output.glb").exists(),
+        "models keep their format"
+    );
+}
+
 /// An export-only job resolves no image targets: no sidecar is written
 /// and the published bundle is unchanged from the pre-sidecar shape.
 #[test]

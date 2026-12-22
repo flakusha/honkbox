@@ -630,3 +630,111 @@ fn encode_image_with_master_borrows_rgba_and_only_splits_lossy_jpeg() {
     assert_eq!(decoded.height(), img.height);
     assert_eq!(decoded.into_raw(), img.rgba);
 }
+
+#[test]
+fn vae_tiling_default_is_the_implicit_policy_and_validates() {
+    let default = VaeTiling::vendor_default();
+    assert!(default.enabled);
+    assert_eq!(default.tile, (32, 32));
+    default.validate().expect("vendor default must validate");
+}
+
+#[test]
+fn vae_tiling_rejects_out_of_range_policies() {
+    let cases = [
+        VaeTiling {
+            tile: (16, 32),
+            ..VaeTiling::vendor_default()
+        },
+        VaeTiling {
+            tile: (32, MAX_EDGE + 8),
+            ..VaeTiling::vendor_default()
+        },
+        VaeTiling {
+            tile: (36, 32),
+            ..VaeTiling::vendor_default()
+        },
+        VaeTiling {
+            overlap: -0.1,
+            ..VaeTiling::vendor_default()
+        },
+        VaeTiling {
+            overlap: 0.6,
+            ..VaeTiling::vendor_default()
+        },
+        VaeTiling {
+            overlap: f32::NAN,
+            ..VaeTiling::vendor_default()
+        },
+    ];
+    for policy in cases {
+        let err = policy
+            .validate()
+            .expect_err("out of range must be rejected");
+        assert!(matches!(err, SdError::InvalidTiling(_)), "{policy:?}");
+    }
+    // Boundary values stay accepted: the engine honors all of these.
+    for policy in [
+        VaeTiling {
+            tile: (32, MAX_EDGE),
+            overlap: 0.0,
+            ..VaeTiling::vendor_default()
+        },
+        VaeTiling {
+            tile: (MAX_EDGE, 64),
+            overlap: VaeTiling::MAX_OVERLAP,
+            enabled: false,
+        },
+    ] {
+        policy.validate().expect("in range");
+    }
+}
+
+#[test]
+fn stub_refuses_a_non_default_tiling_policy() {
+    let err = StubPipeline
+        .generate_with_tiling(
+            &req(1, 16, 16),
+            VaeTiling {
+                tile: (64, 64),
+                ..VaeTiling::vendor_default()
+            },
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect_err("the stub cannot tile");
+    assert!(
+        matches!(&err, SdError::UnsupportedConditioning { field } if field == "vae_tiling"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn stub_default_tiling_is_byte_identical_to_plain_generate() {
+    let plain = StubPipeline
+        .generate(&req(42, 16, 16), &AtomicBool::new(false))
+        .expect("plain");
+    let tiled = StubPipeline
+        .generate_with_tiling(
+            &req(42, 16, 16),
+            VaeTiling::vendor_default(),
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("default tiling delegates");
+    assert_eq!(plain.rgba, tiled.rgba);
+}
+
+#[test]
+fn stub_progress_default_forwards_without_inventing_ticks() {
+    // The stub has no steps: the trait default must forward to `generate`
+    // and never emit a tick (a receiver treats `total == 0` as no pct).
+    let ticks = std::sync::atomic::AtomicU32::new(0);
+    let img = StubPipeline
+        .generate_with_progress(&req(5, 8, 8), &AtomicBool::new(false), &|_, _| {
+            ticks.fetch_add(1, Ordering::Relaxed);
+        })
+        .expect("progress default");
+    assert_eq!(img.rgba.len(), 8 * 8 * 4);
+    assert_eq!(ticks.load(Ordering::Relaxed), 0);
+}

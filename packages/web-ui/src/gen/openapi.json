@@ -9481,7 +9481,8 @@
         "description": "GGUF header summary (`GET /v1/models` entry `metadata`).",
         "required": [
           "version",
-          "tensor_count"
+          "tensor_count",
+          "probe_state"
         ],
         "properties": {
           "architecture": {
@@ -9489,7 +9490,7 @@
               "string",
               "null"
             ],
-            "description": "`general.architecture` KV string, when present."
+            "description": "`general.architecture` KV string, when present (verbatim)."
           },
           "context_length": {
             "type": [
@@ -9500,12 +9501,55 @@
             "description": "Training context length (`<arch>.context_length` KV), when present.",
             "minimum": 0
           },
+          "family_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical lowercase family id; `null` = unknown honestly."
+          },
+          "file_type": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`general.file_type` raw quant number, when present.",
+            "minimum": 0
+          },
+          "general_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`general.type` (e.g. `lora-adapter`), when present."
+          },
           "name": {
             "type": [
               "string",
               "null"
             ],
             "description": "`general.name` KV string, when present."
+          },
+          "probe_state": {
+            "$ref": "#/components/schemas/ProbeState",
+            "description": "How much of the header was read."
+          },
+          "quant_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nominal quant label transcribed from `file_type`; `null` when the\nnumber is unassigned or unknown. A label, never loadability proof."
+          },
+          "quantization_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`general.quantization_version`, when present.",
+            "minimum": 0
           },
           "tensor_count": {
             "type": "integer",
@@ -10358,6 +10402,17 @@
               "null"
             ],
             "description": "Optional standalone VAE slug (alias or catalog slug, resolved like\nthe CLI `--vae` path: kind-agnostic, license-gated); passed into\n`Txt2ImgRequest.vae`. Omitted = the checkpoint's own VAE. Unknown\nslugs are a 404 naming the slug; backends that cannot apply a VAE\noverride answer a named 501 (`vae_clip_unsupported`), never a silent\nignore."
+          },
+          "vae_tiling": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ImagesVaeTiling",
+                "description": "Optional VAE tiling policy for the real sd.cpp backend (see\n[`ImagesVaeTiling`]); omitted = the backend default (tiling on,\n32x32 px tile, 0.5 overlap). Invalid values are a 400\n(`invalid_vae_tiling`), never clamped; a non-default policy on a\nbackend that cannot tile is a named 501, never a silent ignore."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -10482,6 +10537,34 @@
             ],
             "format": "float",
             "description": "Adapter multiplier; default 1.0, accepted range `[-2.0, 2.0]`."
+          }
+        }
+      },
+      "ImagesVaeTiling": {
+        "type": "object",
+        "description": "Optional VAE tiling policy on [`ImagesGenerationRequest::vae_tiling`].\nTiled VAE encode/decode bounds the per-allocation size so large canvases\nfit consumer GPUs. Tile edges are IMAGE pixels (the engine converts them\nto latent tiles). Every value is validated and rejected with a 400\n(`invalid_vae_tiling`), never clamped.",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Tiling on/off; omitted = `true`."
+          },
+          "overlap": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Tile overlap as a fraction of the tile size in `[0, 0.5]` (the\nengine clamps above 0.5, so more is rejected here). Omitted = `0.5`."
+          },
+          "tile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tile size as `\"WxH\"` image pixels (e.g. `\"256x256\"`); each edge must\nbe a multiple of 8 in `[32, 2048]`. Omitted = `32x32`."
           }
         }
       },
@@ -12288,6 +12371,29 @@
               }
             ],
             "description": "`.safetensors`: `HuggingFace` container header."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableMetadata",
+                "description": "Header unreadable or container unsupported; explicit state."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "format"
+                ],
+                "properties": {
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "unreadable"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "Header unreadable or container unsupported; explicit state."
           }
         ],
         "description": "Optional on-disk header metadata, tagged by container format."
@@ -13930,6 +14036,16 @@
             "description": "K/V element type: `\"f16\"` or `\"q8_0\"`. Unknown values are rejected."
           }
         }
+      },
+      "ProbeState": {
+        "type": "string",
+        "description": "How much of a weight file's header could be read (mirrors the registry\nprobe state).",
+        "enum": [
+          "ok",
+          "partial",
+          "failed",
+          "unsupported_container"
+        ]
       },
       "ProvenanceRefreshOutcome": {
         "type": "string",
@@ -15627,7 +15743,8 @@
         "description": "Safetensors header summary (`GET /v1/models` entry `metadata`).",
         "required": [
           "tensor_count",
-          "dtypes"
+          "dtypes",
+          "probe_state"
         ],
         "properties": {
           "base_model": {
@@ -15643,6 +15760,24 @@
               "type": "string"
             },
             "description": "Unique dtype names, sorted (`F32`, `F16`, `BF16`, …)."
+          },
+          "family_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical family id derived from the base-model tag, when recognized."
+          },
+          "probe_state": {
+            "$ref": "#/components/schemas/ProbeState",
+            "description": "How much of the header was read."
+          },
+          "quant_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Dominant tensor dtype (label only: safetensors has no GGUF quant)."
           },
           "tensor_count": {
             "type": "integer",
@@ -16980,6 +17115,24 @@
           "unloaded": {
             "type": "boolean",
             "description": "`true` when a resident entry was evicted."
+          }
+        }
+      },
+      "UnreadableMetadata": {
+        "type": "object",
+        "description": "Explicit probe outcome for a file whose header could not be read (or whose\ncontainer this build does not probe): the entry stays listed with an\nhonest state instead of a bare `null` metadata object.",
+        "required": [
+          "container",
+          "probe_state"
+        ],
+        "properties": {
+          "container": {
+            "type": "string",
+            "description": "Attempted container: `gguf`, `safetensors`, or `other`."
+          },
+          "probe_state": {
+            "$ref": "#/components/schemas/ProbeState",
+            "description": "`failed` or `unsupported_container`."
           }
         }
       },

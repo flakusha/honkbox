@@ -237,6 +237,7 @@ pub(super) fn verify_and_probe(
                 path: path.clone(),
                 bytes,
                 metadata: Some(metadata),
+                detection: None,
                 components: Vec::new(),
             };
             // Offline provenance verdict over the probed header + verified

@@ -346,6 +346,81 @@ pub fn hires_target(base: (u32, u32), fix: &HiresFix) -> (u32, u32) {
     }
 }
 
+/// Explicit VAE tiling policy for a real-backend render: tiled encode/decode
+/// keeps the per-allocation size bounded, which is what lets a 1024² fp16
+/// VAE decode fit a consumer GPU. [`VaeTiling::vendor_default`] is the policy
+/// honkbox has always run implicitly (tiling on, the vendor 32x32 px tile,
+/// 0.5 overlap), so omitting a policy stays byte-identical.
+///
+/// Tile edges are IMAGE pixels (not latent): the pinned engine divides them
+/// by the VAE scale factor to get latent tiles (`vae.hpp` `get_tile_sizes`),
+/// and its overlap is a fraction of the tile, clamped to `[0, 0.5]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VaeTiling {
+    /// Whether the VAE encode/decode runs tiled at all.
+    pub enabled: bool,
+    /// Tile `(width, height)` in image pixels.
+    pub tile: (u32, u32),
+    /// Tile overlap as a fraction of the tile size.
+    pub overlap: f32,
+}
+
+impl VaeTiling {
+    /// Smallest accepted tile edge, in image pixels: the engine floors the
+    /// latent tile at 4 and the SD-family VAE upsamples by 8, so a smaller
+    /// tile is silently raised anyway.
+    pub const MIN_TILE: u32 = 32;
+    /// Largest accepted tile edge: the generation cap ([`MAX_EDGE`]) — a
+    /// larger tile cannot cover more than the biggest legal image.
+    pub const MAX_TILE: u32 = MAX_EDGE;
+    /// Tile edges must be a multiple of the VAE latent factor (8 for the
+    /// SD-family VAEs honkbox serves) to align with latent boundaries.
+    pub const TILE_ALIGN: u32 = 8;
+    /// Largest accepted overlap fraction: the engine clamps `target_overlap`
+    /// to `[0, 0.5]`, so accepting more would promise what it silently drops.
+    pub const MAX_OVERLAP: f32 = 0.5;
+
+    /// The policy honkbox has always run implicitly: tiling on, the vendor
+    /// default 32x32 px tile and 0.5 overlap. Requests that omit a policy
+    /// resolve here, keeping every existing render byte-identical.
+    #[must_use]
+    pub const fn vendor_default() -> Self {
+        Self {
+            enabled: true,
+            tile: (32, 32),
+            overlap: 0.5,
+        }
+    }
+
+    /// Range-check the policy against what the engine actually honors:
+    /// finite overlap in `[0, 0.5]`, and tile edges in
+    /// `[MIN_TILE, MAX_TILE]` that are multiples of [`TILE_ALIGN`].
+    pub fn validate(self) -> Result<(), SdError> {
+        if !self.overlap.is_finite() || !(0.0..=Self::MAX_OVERLAP).contains(&self.overlap) {
+            return Err(SdError::InvalidTiling(format!(
+                "overlap {} outside [0, 0.5] (the engine clamps above 0.5)",
+                self.overlap
+            )));
+        }
+        for (axis, edge) in [("width", self.tile.0), ("height", self.tile.1)] {
+            if !(Self::MIN_TILE..=Self::MAX_TILE).contains(&edge) {
+                return Err(SdError::InvalidTiling(format!(
+                    "tile {axis} {edge} outside [{}, {}] px",
+                    Self::MIN_TILE,
+                    Self::MAX_TILE
+                )));
+            }
+            if !edge.is_multiple_of(Self::TILE_ALIGN) {
+                return Err(SdError::InvalidTiling(format!(
+                    "tile {axis} {edge} is not a multiple of {} (the VAE latent factor)",
+                    Self::TILE_ALIGN
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Minimal txt2img request crossing the `server` → `sd-core` seam. The same
 /// struct carries img2img/inpaint inputs: `init_image` present switches the
 /// real backend to img2img (mask optional), and `control_image` +
@@ -438,6 +513,8 @@ pub enum SdError {
         /// The offending `width.max(height)`.
         edge: u32,
     },
+    /// VAE tiling policy outside the ranges the engine honors.
+    InvalidTiling(String),
     /// Image encoding failed.
     Encode(String),
     /// Real-backend failure (config build, `gen_img`, file IO).
@@ -460,6 +537,7 @@ impl fmt::Display for SdError {
             Self::TooLarge { edge } => {
                 write!(f, "image edge {edge}px exceeds cap of {MAX_EDGE}px")
             }
+            Self::InvalidTiling(reason) => write!(f, "invalid VAE tiling: {reason}"),
             Self::Encode(e) => write!(f, "png encode failed: {e}"),
             Self::Backend(e) => write!(f, "sd-cpp backend failed: {e}"),
             Self::UnsupportedConditioning { field } => {
@@ -499,10 +577,37 @@ pub trait SdPipeline: Send + Sync {
         &self,
         req: &Txt2ImgRequest,
         cancel: &AtomicBool,
-        progress: &dyn Fn(u32, u32),
+        progress: &(dyn Fn(u32, u32) + Sync),
     ) -> Result<GeneratedImage, SdError> {
         let _ = progress;
         self.generate(req, cancel)
+    }
+    /// Same generation under an explicit VAE tiling policy, optionally
+    /// reporting `(step, total_steps)` progress.
+    ///
+    /// The default refuses a non-default policy with
+    /// [`SdError::UnsupportedConditioning`] naming `vae_tiling` instead of
+    /// silently rendering untiled, and otherwise forwards to
+    /// [`SdPipeline::generate_with_progress`] (or [`SdPipeline::generate`]
+    /// when no callback is supplied). Backends that tile override this;
+    /// `progress` stays optional because a backend may have a cancel path
+    /// without a combined cancel+progress vendor entrypoint.
+    fn generate_with_tiling(
+        &self,
+        req: &Txt2ImgRequest,
+        tiling: VaeTiling,
+        cancel: &AtomicBool,
+        progress: Option<&(dyn Fn(u32, u32) + Sync)>,
+    ) -> Result<GeneratedImage, SdError> {
+        if tiling != VaeTiling::vendor_default() {
+            return Err(SdError::UnsupportedConditioning {
+                field: "vae_tiling".to_owned(),
+            });
+        }
+        match progress {
+            Some(progress) => self.generate_with_progress(req, cancel, progress),
+            None => self.generate(req, cancel),
+        }
     }
     /// Backend tag recorded in bundle sidecars (`"stub"` here).
     fn backend_id(&self) -> &'static str;
@@ -631,7 +736,7 @@ pub fn engine_version_for(backend_id: &str) -> Option<&'static str> {
 ///
 /// Recipe: euler sampler, discrete (`normal`) scheduler, CFG 7.0 by default;
 /// a [`Txt2ImgRequest`] may override sampler/scheduler/CFG/negative prompt
-/// per request and run an optional hires-fix second pass ([`HiresFix`]). VAE tiling stays forced ON (required: the 1024² fp16 VAE decode otherwise exceeds the per-allocation limit). `gen_img` writes one PNG to a
+/// per request and run an optional hires-fix second pass ([`HiresFix`]). VAE tiling is an explicit policy ([`VaeTiling`]; default: on, vendor 32x32 px tile, 0.5 overlap — required because the 1024² fp16 VAE decode otherwise exceeds the per-allocation limit). `gen_img` writes one PNG to a
 /// temp path; this impl reads it back and decodes to RGBA so the seam stays
 /// container-free. `Send + Sync` holds: all `gen_img` state is function-local.
 #[derive(Debug, Clone)]
@@ -959,6 +1064,42 @@ impl SdPipeline for SdCppPipeline {
         req: &Txt2ImgRequest,
         cancel: &AtomicBool,
     ) -> Result<GeneratedImage, SdError> {
+        self.render(req, VaeTiling::vendor_default(), cancel, None)
+    }
+
+    fn generate_with_progress(
+        &self,
+        req: &Txt2ImgRequest,
+        cancel: &AtomicBool,
+        progress: &(dyn Fn(u32, u32) + Sync),
+    ) -> Result<GeneratedImage, SdError> {
+        // Real per-step progress: the vendor callback is installed by
+        // `gen_img_with_progress` (see `render`).
+        self.render(req, VaeTiling::vendor_default(), cancel, Some(progress))
+    }
+
+    fn generate_with_tiling(
+        &self,
+        req: &Txt2ImgRequest,
+        tiling: VaeTiling,
+        cancel: &AtomicBool,
+        progress: Option<&(dyn Fn(u32, u32) + Sync)>,
+    ) -> Result<GeneratedImage, SdError> {
+        self.render(req, tiling, cancel, progress)
+    }
+}
+
+impl SdCppPipeline {
+    /// Shared generation body: `tiling` is the effective VAE policy applied
+    /// to the encode/decode, and `progress` (when given) receives the vendor's
+    /// per-step `(step, total)` ticks.
+    fn render(
+        &self,
+        req: &Txt2ImgRequest,
+        tiling: VaeTiling,
+        cancel: &AtomicBool,
+        progress: Option<&(dyn Fn(u32, u32) + Sync)>,
+    ) -> Result<GeneratedImage, SdError> {
         #[cfg(feature = "vulkan")]
         use diffusion_rs::api::{BackendDevice, Module};
 
@@ -967,6 +1108,9 @@ impl SdPipeline for SdCppPipeline {
             return Err(SdError::TooLarge { edge });
         }
         check_dimensions(req.width, req.height)?;
+        // Reject an invalid tiling policy before any model work: the engine
+        // would silently clamp or raise the values instead.
+        tiling.validate()?;
         // A cancel that arrived while this request waited (admission queue,
         // prior batch images) cancels without touching the model at all.
         if cancel.load(Ordering::Acquire) {
@@ -1029,7 +1173,22 @@ impl SdPipeline for SdCppPipeline {
         } else {
             model.model(self.model_path.clone());
         }
-        model.n_threads(0).vae_tiling(true);
+        // Tile-unit resolution at the pinned rev: the Rust builder default
+        // is (32, 32) (`vendor/diffusion-rs/src/api.rs` model config), copied
+        // verbatim into `sd_tiling_params_t.tile_size_w/h`. The C side reads
+        // those as IMAGE pixels: 0 falls back to 256
+        // (`include/stable-diffusion.h`), then `get_tile_sizes` divides by the
+        // VAE scale factor (8 for the SD family) to get latent tile
+        // dimensions (`src/model/vae/vae.hpp`). So the historical
+        // `vae_tiling(true)`-only call decoded 32x32-image-pixel tiles (4x4
+        // latent), not the 256 px the C zero-default suggests; and the engine
+        // clamps `target_overlap` to [0, 0.5] (same file), which is why the
+        // policy validates that range.
+        model
+            .n_threads(0)
+            .vae_tiling(tiling.enabled)
+            .vae_tile_size((tiling.tile.0.cast_signed(), tiling.tile.1.cast_signed()))
+            .vae_tile_overlap(tiling.overlap);
         // Per-request wiring: scheduler recipe, split files, LoRAs, hires.
         wire_model(req, &mut model)?;
         #[cfg(feature = "vulkan")]
@@ -1046,28 +1205,7 @@ impl SdPipeline for SdCppPipeline {
         // `generate_image` return without an image and surfaces here as
         // [`SdError::Cancelled`]. The relay stops with the scope (worst
         // case one 25 ms poll after the FFI call returns).
-        let gen_result = std::thread::scope(|scope| {
-            let stop = Arc::new(AtomicBool::new(false));
-            let handle = diffusion_rs::api::CancelHandle::new();
-            let relay = scope.spawn({
-                let handle = handle.clone();
-                let stop = Arc::clone(&stop);
-                move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        if cancel.load(Ordering::Acquire) {
-                            handle.cancel();
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(25));
-                    }
-                }
-            });
-            let rendered =
-                diffusion_rs::api::gen_img_with_cancel(&config, &mut model_config, &handle);
-            stop.store(true, Ordering::Relaxed);
-            let _ = relay.join();
-            rendered
-        });
+        let gen_result = run_generation(&config, &mut model_config, cancel, progress);
         let rendered = gen_result.map_err(|err| match err {
             diffusion_rs::api::DiffusionError::Cancelled => SdError::Cancelled,
             other => SdError::Backend(other.to_string()),
@@ -1085,6 +1223,68 @@ impl SdPipeline for SdCppPipeline {
             height: img.height(),
             rgba: img.into_raw(),
         })
+    }
+}
+
+/// Run one generation, opting into the vendor entrypoint that matches the
+/// requested observation.
+///
+/// The pinned vendor exposes cancel and progress in SEPARATE entrypoints:
+/// `gen_img_with_progress` installs the step callback but takes no
+/// `CancelHandle`, while `gen_img_with_cancel` passes no progress sender
+/// (vendor api.rs:1498-1504, 1594-1600; the private combined
+/// `gen_img_maybe_progress` already accepts both). Until a vendor patch
+/// exposes the combination, a progress-observable render cannot also be
+/// cancelled mid-call and a cancellable render reports no ticks; the route
+/// still checks its cancel token before and between images. Progress wins
+/// when both are available because a job id always exists and a silent
+/// multi-minute render is the failure that path fixes.
+fn run_generation(
+    config: &diffusion_rs::api::Config,
+    model_config: &mut diffusion_rs::api::ModelConfig,
+    cancel: &AtomicBool,
+    progress: Option<&(dyn Fn(u32, u32) + Sync)>,
+) -> Result<(), diffusion_rs::api::DiffusionError> {
+    match progress {
+        Some(progress) => {
+            let (tx, rx) = std::sync::mpsc::channel::<diffusion_rs::api::Progress>();
+            std::thread::scope(|scope| {
+                let forward = scope.spawn(move || {
+                    for tick in rx {
+                        progress(
+                            u32::try_from(tick.step).unwrap_or(0),
+                            u32::try_from(tick.steps).unwrap_or(0),
+                        );
+                    }
+                });
+                let rendered = diffusion_rs::api::gen_img_with_progress(config, model_config, tx);
+                // The vendor drops its sender when the call returns, so the
+                // forwarder drains the last ticks and exits.
+                let _ = forward.join();
+                rendered
+            })
+        }
+        None => std::thread::scope(|scope| {
+            let stop = Arc::new(AtomicBool::new(false));
+            let handle = diffusion_rs::api::CancelHandle::new();
+            let relay = scope.spawn({
+                let handle = handle.clone();
+                let stop = Arc::clone(&stop);
+                move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if cancel.load(Ordering::Acquire) {
+                            handle.cancel();
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+            });
+            let rendered = diffusion_rs::api::gen_img_with_cancel(config, model_config, &handle);
+            stop.store(true, Ordering::Relaxed);
+            let _ = relay.join();
+            rendered
+        }),
     }
 }
 

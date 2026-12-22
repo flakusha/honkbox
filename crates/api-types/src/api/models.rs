@@ -51,6 +51,21 @@ pub enum ModelKind {
     Unknown,
 }
 
+/// How much of a weight file's header could be read (mirrors the registry
+/// probe state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeState {
+    /// Header read completely.
+    Ok,
+    /// Header partly read: what was captured is kept.
+    Partial,
+    /// No usable header: unreadable, bad magic, or truncated prologue.
+    Failed,
+    /// Container this build does not probe (e.g. `.onnx`, `.bin`).
+    UnsupportedContainer,
+}
+
 /// GGUF header summary (`GET /v1/models` entry `metadata`).
 #[derive(Debug, Clone, Serialize, TS, ToSchema)]
 pub struct GgufMetadata {
@@ -60,10 +75,26 @@ pub struct GgufMetadata {
     pub tensor_count: u64,
     /// `general.name` KV string, when present.
     pub name: Option<String>,
-    /// `general.architecture` KV string, when present.
+    /// `general.architecture` KV string, when present (verbatim).
     pub architecture: Option<String>,
     /// Training context length (`<arch>.context_length` KV), when present.
     pub context_length: Option<u64>,
+    /// `general.file_type` raw quant number, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<u64>,
+    /// Nominal quant label transcribed from `file_type`; `null` when the
+    /// number is unassigned or unknown. A label, never loadability proof.
+    pub quant_label: Option<String>,
+    /// `general.quantization_version`, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantization_version: Option<u32>,
+    /// `general.type` (e.g. `lora-adapter`), when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub general_type: Option<String>,
+    /// Canonical lowercase family id; `null` = unknown honestly.
+    pub family_id: Option<String>,
+    /// How much of the header was read.
+    pub probe_state: ProbeState,
 }
 
 /// Safetensors header summary (`GET /v1/models` entry `metadata`).
@@ -76,6 +107,23 @@ pub struct SafetensorsMetadata {
     /// Base-model tag from the safetensors header (`sd15`/`sdxl`/`sd3` when
     /// recognized, raw text otherwise); `null` when the header has none.
     pub base_model: Option<String>,
+    /// Canonical family id derived from the base-model tag, when recognized.
+    pub family_id: Option<String>,
+    /// Dominant tensor dtype (label only: safetensors has no GGUF quant).
+    pub quant_label: Option<String>,
+    /// How much of the header was read.
+    pub probe_state: ProbeState,
+}
+
+/// Explicit probe outcome for a file whose header could not be read (or whose
+/// container this build does not probe): the entry stays listed with an
+/// honest state instead of a bare `null` metadata object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, ToSchema)]
+pub struct UnreadableMetadata {
+    /// Attempted container: `gguf`, `safetensors`, or `other`.
+    pub container: String,
+    /// `failed` or `unsupported_container`.
+    pub probe_state: ProbeState,
 }
 
 /// Known canonical base-model tags. Unknown tags degrade to a warning, never
@@ -92,6 +140,8 @@ pub enum ModelMetadata {
     Gguf(GgufMetadata),
     /// `.safetensors`: `HuggingFace` container header.
     Safetensors(SafetensorsMetadata),
+    /// Header unreadable or container unsupported; explicit state.
+    Unreadable(UnreadableMetadata),
 }
 
 /// Feature flags for one model (`GET /v1/models` entry `capabilities`).

@@ -3,7 +3,7 @@
 //! Pure helpers: no router registrations live here, so the `OpenAPI`
 //! coverage gate in `routes.rs` is unaffected.
 
-use honkbox_api_types::{ImagesHiresFix, ModelCatalog, ModelKind, ModelMetadata};
+use honkbox_api_types::{ImagesHiresFix, ImagesVaeTiling, ModelCatalog, ModelKind, ModelMetadata};
 use honkbox_sd_core::SD15_RECIPE;
 
 /// SD-side model resolution for `POST /v1/images/generations` (REQ-10):
@@ -45,6 +45,10 @@ pub(super) struct ImageRecipe {
     /// Named curated recipe applied, if any (`None` = field-by-field or
     /// pure defaults). Recorded verbatim in the job bundle.
     pub(super) name: Option<&'static str>,
+    /// Explicit VAE tiling policy from the request; `None` = the backend
+    /// default ([`honkbox_sd_core::VaeTiling::vendor_default`]). The
+    /// effective value is recorded as a bundle annotation.
+    pub(super) vae_tiling: Option<honkbox_sd_core::VaeTiling>,
 }
 
 /// CFG guidance bounds for the HTTP surface (documented on the DTO).
@@ -236,6 +240,9 @@ pub(super) fn validate_recipe(
         seed_base: seed.unwrap_or(super::IMAGE_SEED_BASE),
         steps,
         name: spec.map(|s| s.name),
+        // Filled by the request-level validator (`validate_vae_tiling`)
+        // after this recipe resolves; the edits route has no tiling field.
+        vae_tiling: None,
     })
 }
 
@@ -307,4 +314,55 @@ pub(super) fn validate_hires_fix(
         ));
     }
     Ok(Some(fix))
+}
+
+/// Validate the optional VAE tiling policy from the request: `tile` parses as
+/// `WxH` image pixels and the policy is range-checked by
+/// [`honkbox_sd_core::VaeTiling::validate`] (tile edges multiples of 8 in
+/// `[32, 2048]`, overlap in `[0, 0.5]`). Every violation is a named 400
+/// (`invalid_vae_tiling`) naming the field, never a clamp. `None` = no
+/// override (the backend default applies).
+pub(super) fn validate_vae_tiling(
+    tiling: Option<&ImagesVaeTiling>,
+) -> Result<Option<honkbox_sd_core::VaeTiling>, (String, &'static str)> {
+    let Some(tiling) = tiling else {
+        return Ok(None);
+    };
+    let template = honkbox_sd_core::VaeTiling::vendor_default();
+    let tile = match tiling
+        .tile
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(raw) => crate::jobs::parse_size(raw)
+            .map_err(|err| (format!("vae_tiling.tile: {err}"), "invalid_vae_tiling"))?,
+        None => template.tile,
+    };
+    let policy = honkbox_sd_core::VaeTiling {
+        enabled: tiling.enabled.unwrap_or(template.enabled),
+        tile,
+        overlap: tiling.overlap.unwrap_or(template.overlap),
+    };
+    policy
+        .validate()
+        .map_err(|err| (format!("vae_tiling: {err}"), "invalid_vae_tiling"))?;
+    Ok(Some(policy))
+}
+
+/// Sidecar annotation recording the EFFECTIVE VAE tiling policy of a render
+/// (the backend default resolved for requests that omitted one), so a bundle
+/// is reproducible from its recorded inputs. Same additive pattern as the
+/// placement/nsfw annotations.
+pub(super) fn vae_tiling_annotation(
+    policy: honkbox_sd_core::VaeTiling,
+) -> crate::jobs::BundleAnnotation {
+    crate::jobs::BundleAnnotation {
+        name: "vae_tiling".to_owned(),
+        value: serde_json::json!({
+            "enabled": policy.enabled,
+            "tile": format!("{}x{}", policy.tile.0, policy.tile.1),
+            "overlap": policy.overlap,
+        }),
+    }
 }

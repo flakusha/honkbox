@@ -208,6 +208,7 @@ fn input_of_and_verdict_for_read_catalog_entry() {
             geometry: None,
             tensor_dtypes: vec![0, 8],
         })),
+        detection: None,
         components: Vec::new(),
     };
     let input = input_of(&entry);

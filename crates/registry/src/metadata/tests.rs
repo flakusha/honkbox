@@ -563,3 +563,60 @@ fn safetensors_dominant_dtype_and_tag_family() {
     assert_eq!(tied.quant_label(), None);
     assert_eq!(tied.family_id(), None);
 }
+
+#[test]
+fn detection_records_truth_and_probe_state() {
+    let ok = write_scratch(
+        "det-ok.gguf",
+        &gguf_fixture(&[
+            ("general.architecture", TestKv::Str("qwen35")),
+            ("general.file_type", TestKv::U32(15)),
+            ("general.quantization_version", TestKv::U32(2)),
+            ("qwen35.block_count", TestKv::U32(64)),
+            ("qwen35.context_length", TestKv::U32(262_144)),
+        ]),
+    );
+    let (metadata, _, state) = probe_with_tensors(&ok, "gguf", false);
+    let detection = Detection::from_probe(metadata.as_ref(), state, "gguf");
+    std::fs::remove_file(&ok).ok();
+    assert_eq!(detection.probe_state, ProbeState::Ok);
+    assert_eq!(detection.family_id, Some("qwen35"));
+    assert_eq!(detection.family_source, Some(FamilySource::Header));
+    assert_eq!(detection.arch_raw.as_deref(), Some("qwen35"));
+    assert_eq!(detection.quant_label.as_deref(), Some("Q4_K_M"));
+    assert_eq!(detection.quant_source, Some(QuantSource::FileType));
+    assert_eq!(detection.block_count, Some(64));
+    assert_eq!(detection.context_length, Some(262_144));
+    // One declared tensor but no reachable tensor-info walk: no size claim.
+    assert_eq!(detection.params_b, None);
+
+    // Truncated in the second KV value: the walk broke but the arch already
+    // read stays, and the state says the header was only partly read.
+    let mut truncated = gguf_fixture(&[
+        ("general.architecture", TestKv::Str("qwen35")),
+        ("general.file_type", TestKv::U32(15)),
+    ]);
+    truncated.truncate(truncated.len() - 3);
+    let partial = write_scratch("det-partial.gguf", &truncated);
+    let (metadata, _, state) = probe_with_tensors(&partial, "gguf", false);
+    let detection = Detection::from_probe(metadata.as_ref(), state, "gguf");
+    std::fs::remove_file(&partial).ok();
+    assert_eq!(detection.probe_state, ProbeState::Partial);
+    assert_eq!(detection.family_id, Some("qwen35"));
+    assert_eq!(detection.quant_label, None);
+
+    // Bad magic: the file is still listed, as an explicit failed probe.
+    let corrupt = write_scratch("det-bad.gguf", b"NOPE");
+    let (metadata, _, state) = probe_with_tensors(&corrupt, "gguf", false);
+    let detection = Detection::from_probe(metadata.as_ref(), state, "gguf");
+    std::fs::remove_file(&corrupt).ok();
+    assert_eq!(metadata, None);
+    assert_eq!(detection.probe_state, ProbeState::Failed);
+    assert_eq!(detection.family_id, None);
+    assert_eq!(detection.quant_label, None);
+
+    // A container this build cannot read is unsupported, not a failure.
+    let (_, _, state) = probe_with_tensors(Path::new("/nonexistent"), "onnx", false);
+    let detection = Detection::from_probe(None, state, "onnx");
+    assert_eq!(detection.probe_state, ProbeState::UnsupportedContainer);
+}

@@ -784,6 +784,14 @@ export type ImagesGenerationRequest = {
    * encoders. Same 404/501 contract as `vae`.
    */
   clip?: string | null;
+  /**
+   * Optional VAE tiling policy for the real sd.cpp backend (see
+   * [`ImagesVaeTiling`]); omitted = the backend default (tiling on,
+   * 32x32 px tile, 0.5 overlap). Invalid values are a 400
+   * (`invalid_vae_tiling`), never clamped; a non-default policy on a
+   * backend that cannot tile is a named 501, never a silent ignore.
+   */
+  vae_tiling?: ImagesVaeTiling | null;
 };
 export type GridAxisKind = "sampler" | "steps" | "cfg" | "seed" | "model" | "preset" | "prompt";
 export type GridAxisValue = bigint | number | string;
@@ -831,6 +839,22 @@ export type ImagesHiresFix = {
    * it is a 501 (`upscaler_unsupported`).
    */
   upscaler?: string | null;
+};
+export type ImagesVaeTiling = {
+  /**
+   * Tiling on/off; omitted = `true`.
+   */
+  enabled?: boolean | null;
+  /**
+   * Tile size as `"WxH"` image pixels (e.g. `"256x256"`); each edge must
+   * be a multiple of 8 in `[32, 2048]`. Omitted = `32x32`.
+   */
+  tile?: string | null;
+  /**
+   * Tile overlap as a fraction of the tile size in `[0, 0.5]` (the
+   * engine clamps above 0.5, so more is rejected here). Omitted = `0.5`.
+   */
+  overlap?: number | null;
 };
 export type ImageB64 = {
   /**
@@ -1385,6 +1409,7 @@ export type ModelModalities = {
    */
   output: Array<string>;
 };
+export type ProbeState = "ok" | "partial" | "failed" | "unsupported_container";
 export type GgufMetadata = {
   /**
    * GGUF spec version.
@@ -1399,13 +1424,38 @@ export type GgufMetadata = {
    */
   name: string | null;
   /**
-   * `general.architecture` KV string, when present.
+   * `general.architecture` KV string, when present (verbatim).
    */
   architecture: string | null;
   /**
    * Training context length (`<arch>.context_length` KV), when present.
    */
   context_length: bigint | null;
+  /**
+   * `general.file_type` raw quant number, when present.
+   */
+  file_type: bigint | null;
+  /**
+   * Nominal quant label transcribed from `file_type`; `null` when the
+   * number is unassigned or unknown. A label, never loadability proof.
+   */
+  quant_label: string | null;
+  /**
+   * `general.quantization_version`, when present.
+   */
+  quantization_version: number | null;
+  /**
+   * `general.type` (e.g. `lora-adapter`), when present.
+   */
+  general_type: string | null;
+  /**
+   * Canonical lowercase family id; `null` = unknown honestly.
+   */
+  family_id: string | null;
+  /**
+   * How much of the header was read.
+   */
+  probe_state: ProbeState;
 };
 export type SafetensorsMetadata = {
   /**
@@ -1421,10 +1471,33 @@ export type SafetensorsMetadata = {
    * recognized, raw text otherwise); `null` when the header has none.
    */
   base_model: string | null;
+  /**
+   * Canonical family id derived from the base-model tag, when recognized.
+   */
+  family_id: string | null;
+  /**
+   * Dominant tensor dtype (label only: safetensors has no GGUF quant).
+   */
+  quant_label: string | null;
+  /**
+   * How much of the header was read.
+   */
+  probe_state: ProbeState;
+};
+export type UnreadableMetadata = {
+  /**
+   * Attempted container: `gguf`, `safetensors`, or `other`.
+   */
+  container: string;
+  /**
+   * `failed` or `unsupported_container`.
+   */
+  probe_state: ProbeState;
 };
 export type ModelMetadata =
   | { "format": "gguf"; } & GgufMetadata
-  | { "format": "safetensors"; } & SafetensorsMetadata;
+  | { "format": "safetensors"; } & SafetensorsMetadata
+  | { "format": "unreadable"; } & UnreadableMetadata;
 export type ModelCatalogEntry = {
   /**
    * Operator alias when configured, else the registry slug.

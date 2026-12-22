@@ -711,6 +711,8 @@ pub(crate) async fn post_images_edits(
         },
         format,
         compression,
+        // The edits surface has no tiling field: the backend default.
+        honkbox_sd_core::VaeTiling::vendor_default(),
         // The edits job is non-interruptible, so nothing can cancel this
         // render: a fresh flag and a never-cancelled token (the pipeline
         // never observes a cancel here).

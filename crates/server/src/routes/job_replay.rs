@@ -201,6 +201,9 @@ fn merge_request(source: &SourceBundle, overrides: &JobReplayRequest) -> ImagesG
         recipe: overrides.recipe.clone().or_else(|| source.recipe.clone()),
         steps: Some(overrides.steps.unwrap_or(source.steps)),
         hires_fix: None,
+        // Replay does not reconstruct backend-only knobs (hires too): the
+        // backend default applies. The source bundle still records them.
+        vae_tiling: None,
         controlnet: None,
         control_image: None,
         controlnet_strength: None,

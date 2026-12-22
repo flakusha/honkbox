@@ -104,6 +104,7 @@ fn reg_entry(
         path: path.to_path_buf(),
         bytes: 64,
         metadata: None,
+        detection: None,
         components: Vec::new(),
     }
 }
@@ -226,6 +227,7 @@ fn component_edges_and_restrictive_parent_propagation() {
         path: base.clone(),
         bytes: 64,
         metadata: None,
+        detection: None,
         components: vec![honkbox_registry::SplitGgufComponent {
             slug: "llm:composite-00001-of-00002.gguf".to_owned(),
             path: part.clone(),
@@ -675,6 +677,7 @@ fn bundle_inputs_sha256_invariance_and_sensitivity() {
         path: path.clone(),
         bytes: 64,
         metadata: None,
+        detection: None,
         components: vec![honkbox_registry::SplitGgufComponent {
             slug: "llm:split-00001-of-00002.gguf".to_owned(),
             path: path.with_extension("part.gguf"),

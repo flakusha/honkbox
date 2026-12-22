@@ -28,22 +28,38 @@ BASE_MESH_WARNING = (
     "rig is implied"
 )
 
-# Bake types the recipe knows, keyed by the job's map name.
+# Bake passes the recipe executes, keyed by the job's map name. Every entry is
+# a member of bpy_types_enum_items/bake_pass_type_items, the documented bake
+# pass enum shared by 2.83, 3.6 and 4.5.
 BAKE_TYPES = {
     "color": "DIFFUSE",
     "normal": "NORMAL",
     "roughness": "ROUGHNESS",
-    "metallic": "METALLIC",
     "ao": "AO",
+}
+BAKE_SUPPORTED = tuple(BAKE_TYPES)
+
+# Map names a job may request but no supported Blender build can bake, with the
+# pass each would need: the bake pass enum has no METALLIC and no DISPLACEMENT.
+# They are refused by name before any bake is spent, never silently mapped onto
+# another pass (a metallic read off a DIFFUSE bake would be a lie).
+BAKE_UNSUPPORTED = {
+    "metallic": "METALLIC",
     "height": "DISPLACEMENT",
 }
 
-# Map names the recipe knows but Blender cannot bake: the bake_pass_type_items
-# enum on every supported build (2.83/3.6/4.5) has no METALLIC and no
-# DISPLACEMENT pass, so honoring them would only die later inside
-# bpy.ops.object.bake with an unclassified Python error.
-BAKE_UNSUPPORTED = ("metallic", "height")
-BAKE_SUPPORTED = ("color", "normal", "roughness", "ao")
+
+def bake_pass(map_name):
+    """The Blender bake pass for one map, or a named refusal."""
+    if map_name in BAKE_UNSUPPORTED:
+        raise RecipeError(
+            "unsupported bake map: %s (Blender has no %s bake pass on any"
+            " supported build; supported bake maps: %s)"
+            % (map_name, BAKE_UNSUPPORTED[map_name], ", ".join(BAKE_SUPPORTED))
+        )
+    if map_name not in BAKE_TYPES:
+        raise RecipeError("unsupported bake map: %s" % map_name)
+    return BAKE_TYPES[map_name]
 
 
 # The view/device settings every PBR map bake runs under. Baking a data map
@@ -193,6 +209,9 @@ def bake_view_settings(scene):
 
 def bake_maps(obj, maps, resolution, output_dir, prefix):
     """Bake the requested maps to PNG files; return their paths and settings."""
+    # Every requested map is resolved BEFORE the first bake: an unsupported
+    # map fails the job by name without spending an earlier map's bake.
+    passes = [(map_name, bake_pass(map_name)) for map_name in maps]
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
@@ -206,15 +225,7 @@ def bake_maps(obj, maps, resolution, output_dir, prefix):
     bpy.context.view_layer.objects.active = obj
     tree = material_of(obj).node_tree
     written = []
-    for map_name in maps:
-        if map_name not in BAKE_TYPES:
-            raise RecipeError("unsupported bake map: %s" % map_name)
-        if map_name in BAKE_UNSUPPORTED:
-            raise RecipeError(
-                "unsupported bake map: %s (Blender has no %s bake pass on any"
-                " supported build; supported bake maps: %s)"
-                % (map_name, BAKE_TYPES[map_name], ", ".join(BAKE_SUPPORTED))
-            )
+    for map_name, pass_type in passes:
         image = bpy.data.images.new(
             name="honkbox_%s" % map_name, width=int(resolution), height=int(resolution)
         )
@@ -225,7 +236,7 @@ def bake_maps(obj, maps, resolution, output_dir, prefix):
         # the input it bakes is a circular dependency, and the source texture
         # (the one honkbox attached) must survive the bake.
         tree.nodes.active = node
-        bpy.ops.object.bake(type=BAKE_TYPES[map_name])
+        bpy.ops.object.bake(type=pass_type)
         path = os.path.join(output_dir, "%s_%s.png" % (prefix, map_name))
         image.filepath_raw = path
         image.file_format = "PNG"

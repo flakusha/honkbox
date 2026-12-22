@@ -739,6 +739,78 @@ async fn bundle_records_requested_recipe() {
     std::fs::remove_dir_all(&data_dir).ok();
 }
 
+/// The VAE tiling policy is validated with one named 400 (never a clamp) and
+/// the EFFECTIVE policy is recorded as a bundle sidecar annotation.
+#[tokio::test]
+async fn vae_tiling_is_validated_and_recorded() {
+    let _slot = SLOT_LOCK.lock().await;
+    let data_dir = honkbox_residency::bucket_dir("server-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-img-tiling-{}", ulid::Ulid::new()));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let app = app_with(
+        catalog_with(&[sd_entry("comfy:f.safetensors")]),
+        Some(data_dir.clone()),
+    )
+    .await;
+    for (vae_tiling, needle) in [
+        (json!({"tile": "bogus"}), "vae_tiling.tile"),
+        (json!({"tile": "24x32"}), "tile width 24"),
+        (json!({"tile": "32x32", "overlap": 0.75}), "overlap 0.75"),
+    ] {
+        let (status, body) = images(
+            &app,
+            json!({"prompt": "hi", "size": "16x16", "vae_tiling": vae_tiling}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "invalid_vae_tiling", "{body}");
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(needle),
+            "{body}"
+        );
+    }
+    // A valid non-default policy is refused by the stub (it cannot tile),
+    // never silently rendered untiled.
+    let (status, body) = images(
+        &app,
+        json!({
+            "prompt": "hi",
+            "size": "16x16",
+            "vae_tiling": {"tile": "64x128", "overlap": 0.25}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(body["error"]["code"], "conditioning_unsupported", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("vae_tiling"),
+        "{body}"
+    );
+    // Omitting the policy renders and records the effective (vendor default)
+    // policy, so the bundle is reproducible from its inputs.
+    let (status, body) = images(&app, json!({"prompt": "hi", "size": "16x16"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut jobs = std::fs::read_dir(data_dir.join("jobs")).expect("jobs dir");
+    let dir = jobs.find_map(Result::ok).expect("one bundle").path();
+    let side: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("final_00.json")).unwrap()).unwrap();
+    let recorded = side["annotations"]
+        .as_array()
+        .expect("annotations array")
+        .iter()
+        .find(|a| a["name"] == "vae_tiling")
+        .expect("vae_tiling annotation");
+    assert_eq!(
+        recorded["value"],
+        json!({"enabled": true, "tile": "32x32", "overlap": 0.5})
+    );
+    std::fs::remove_dir_all(&data_dir).ok();
+}
+
 /// One `LoRA` catalog entry (registry-scan shape; `path` mirrors the
 /// absolute weight-file path a real scan produces).
 fn lora_entry(id: &str, path: &str) -> ModelCatalogEntry {
@@ -807,6 +879,7 @@ async fn lora_checksum_mismatch_is_409_and_unknown_provenance_is_412() {
         path: std::path::PathBuf::from("/models/loras/unknown.safetensors"),
         bytes: 1,
         metadata: None,
+        detection: None,
         components: Vec::new(),
     };
     let record = routes::provenance::record_for(&registry_entry);

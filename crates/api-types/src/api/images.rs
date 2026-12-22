@@ -182,6 +182,13 @@ pub struct ImagesGenerationRequest {
     /// encoders. Same 404/501 contract as `vae`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<String>,
+    /// Optional VAE tiling policy for the real sd.cpp backend (see
+    /// [`ImagesVaeTiling`]); omitted = the backend default (tiling on,
+    /// 32x32 px tile, 0.5 overlap). Invalid values are a 400
+    /// (`invalid_vae_tiling`), never clamped; a non-default policy on a
+    /// backend that cannot tile is a named 501, never a silent ignore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vae_tiling: Option<ImagesVaeTiling>,
 }
 
 /// Closed parameter-axis vocabulary for grid sweeps (`TASK-grid-sweep-axes`).
@@ -283,6 +290,26 @@ pub struct ImagesHiresFix {
     /// it is a 501 (`upscaler_unsupported`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upscaler: Option<String>,
+}
+
+/// Optional VAE tiling policy on [`ImagesGenerationRequest::vae_tiling`].
+/// Tiled VAE encode/decode bounds the per-allocation size so large canvases
+/// fit consumer GPUs. Tile edges are IMAGE pixels (the engine converts them
+/// to latent tiles). Every value is validated and rejected with a 400
+/// (`invalid_vae_tiling`), never clamped.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, ToSchema)]
+pub struct ImagesVaeTiling {
+    /// Tiling on/off; omitted = `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Tile size as `"WxH"` image pixels (e.g. `"256x256"`); each edge must
+    /// be a multiple of 8 in `[32, 2048]`. Omitted = `32x32`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<String>,
+    /// Tile overlap as a fraction of the tile size in `[0, 0.5]` (the
+    /// engine clamps above 0.5, so more is rejected here). Omitted = `0.5`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<f32>,
 }
 
 /// One generated image in the `POST /v1/images/generations` response.

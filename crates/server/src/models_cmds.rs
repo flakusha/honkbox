@@ -101,7 +101,7 @@ fn table_row(entry: &honkbox_registry::CatalogEntry) -> crate::models_table::Tab
     crate::models_table::TableRow {
         name: entry.slug.clone(),
         kind: kind_label(entry.kind),
-        arch,
+        arch: arch.or_else(|| probe_unknown(entry)),
         quant,
         size: human_size(entry.bytes),
         fit: fit_label(entry),
@@ -110,6 +110,18 @@ fn table_row(entry: &honkbox_registry::CatalogEntry) -> crate::models_table::Tab
         support_measured: verdict.measured,
         path: entry.path.display().to_string(),
     }
+}
+/// Explicit arch placeholder for entries whose header could not be read:
+/// corrupt/unsupported files stay listed with an honest state instead of a
+/// blank cell. `None` when the probe was complete (or never ran).
+fn probe_unknown(entry: &honkbox_registry::CatalogEntry) -> Option<String> {
+    let label = match entry.detection.as_ref()?.probe_state {
+        honkbox_registry::ProbeState::Ok => return None,
+        honkbox_registry::ProbeState::Partial => "partial header",
+        honkbox_registry::ProbeState::Failed => "probe failed",
+        honkbox_registry::ProbeState::UnsupportedContainer => "unsupported container",
+    };
+    Some(format!("unknown ({label})"))
 }
 
 /// Modality label matching `ModelKind` wire serialization.
@@ -251,7 +263,8 @@ fn show_detail(
             (Some(raw), _) => Some(raw.to_owned()),
             (_, Some(family)) => Some(family.to_owned()),
             _ => None,
-        });
+        })
+        .or_else(|| probe_unknown(entry));
     let quant = entry.metadata.as_ref().and_then(|meta| {
         meta.quant_label().map(|label| match meta {
             ModelFileMetadata::Gguf(gguf) => match gguf.file_type {
@@ -540,6 +553,7 @@ mod tests {
                     tensor_dtypes: Vec::new(),
                 },
             )),
+            detection: None,
             components: Vec::new(),
         }
     }

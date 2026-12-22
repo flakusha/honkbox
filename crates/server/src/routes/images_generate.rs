@@ -580,9 +580,17 @@ pub(super) async fn generate_image_bytes_typed(
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
 ) -> Result<Vec<u8>, GenerationFailure> {
-    generate_image_pair_typed(pipeline, txt2img, format, compression, cancel, token)
-        .await
-        .map(|pair| pair.final_bytes)
+    generate_image_pair_typed(
+        pipeline,
+        txt2img,
+        format,
+        compression,
+        honkbox_sd_core::VaeTiling::vendor_default(),
+        cancel,
+        token,
+    )
+    .await
+    .map(|pair| pair.final_bytes)
 }
 
 /// Untyped helper for `generate_image_bytes`: returns both the requested
@@ -596,9 +604,17 @@ pub(super) async fn generate_image_pair(
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
 ) -> Result<honkbox_sd_core::EncodedImagePair, GenerateFailure> {
-    generate_image_pair_typed(pipeline, txt2img, format, compression, cancel, token)
-        .await
-        .map_err(GenerationFailure::into_generate_failure)
+    generate_image_pair_typed(
+        pipeline,
+        txt2img,
+        format,
+        compression,
+        honkbox_sd_core::VaeTiling::vendor_default(),
+        cancel,
+        token,
+    )
+    .await
+    .map_err(GenerationFailure::into_generate_failure)
 }
 
 /// Typed variant for the generation route: a named conditioning refusal must
@@ -608,18 +624,33 @@ pub(super) async fn generate_image_pair_typed(
     txt2img: honkbox_sd_core::Txt2ImgRequest,
     format: honkbox_sd_core::OutputFormat,
     compression: Option<u8>,
+    tiling: honkbox_sd_core::VaeTiling,
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
 ) -> Result<honkbox_sd_core::EncodedImagePair, GenerationFailure> {
-    generate_image_pair_inner(pipeline, txt2img, format, compression, cancel, token, None).await
+    generate_image_pair_inner(
+        pipeline,
+        txt2img,
+        format,
+        compression,
+        tiling,
+        cancel,
+        token,
+        None,
+    )
+    .await
 }
 
 /// Artifact-mode variant of [`generate_image_pair_typed`].
+// Tiling is one more orthogonal render knob; a params struct would churn
+// every call site for no behavior change.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn generate_image_pair_with_progress_typed(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,
     format: honkbox_sd_core::OutputFormat,
     compression: Option<u8>,
+    tiling: honkbox_sd_core::VaeTiling,
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
     job_id: &str,
@@ -629,6 +660,7 @@ pub(super) async fn generate_image_pair_with_progress_typed(
         txt2img,
         format,
         compression,
+        tiling,
         cancel,
         token,
         Some(job_id.to_owned()),
@@ -636,11 +668,15 @@ pub(super) async fn generate_image_pair_with_progress_typed(
     .await
 }
 
+// Pipeline, request, output, tiling, cancel, token, progress: one seam that
+// every images route funnels through; a struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 async fn generate_image_pair_inner(
     pipeline: std::sync::Arc<dyn honkbox_sd_core::SdPipeline>,
     txt2img: honkbox_sd_core::Txt2ImgRequest,
     format: honkbox_sd_core::OutputFormat,
     compression: Option<u8>,
+    tiling: honkbox_sd_core::VaeTiling,
     cancel: Arc<AtomicBool>,
     token: tokio_util::sync::CancellationToken,
     progress_job_id: Option<String>,
@@ -648,16 +684,20 @@ async fn generate_image_pair_inner(
     let worker_cancel = Arc::clone(&cancel);
     let mut worker = tokio::task::spawn_blocking(move || {
         let to_failure = GenerationFailure::from_sd_error;
-        let img = match &progress_job_id {
-            Some(job_id) => pipeline
-                .generate_with_progress(&txt2img, &worker_cancel, &|step, total| {
-                    crate::jobs_registry::global().emit_progress(job_id, step, total);
-                })
-                .map_err(to_failure)?,
-            None => pipeline
-                .generate(&txt2img, &worker_cancel)
-                .map_err(to_failure)?,
+        let progress_fn = |step: u32, total: u32| {
+            if let Some(job_id) = progress_job_id.as_deref() {
+                crate::jobs_registry::global().emit_progress(job_id, step, total);
+            }
         };
+        // Progress stays optional so a backend with a cancel path but no
+        // combined cancel+progress entrypoint can keep cancel (sd-core
+        // documents which backends drop which).
+        let progress: Option<&(dyn Fn(u32, u32) + Sync)> = progress_job_id
+            .is_some()
+            .then_some(&progress_fn as &(dyn Fn(u32, u32) + Sync));
+        let img = pipeline
+            .generate_with_tiling(&txt2img, tiling, &worker_cancel, progress)
+            .map_err(to_failure)?;
         let quality = compression.unwrap_or(honkbox_sd_core::DEFAULT_JPEG_QUALITY);
         honkbox_sd_core::encode_image_with_master(&img, format, quality)
             .map_err(|err| GenerationFailure::Failed(err.to_string()))
@@ -1038,6 +1078,12 @@ pub(crate) async fn post_images_generations(
         .as_ref()
         .map_or(batch_size, super::grid_sweep::GridSweepPlan::cell_count);
     let pipeline = Arc::clone(&config.sd);
+    // Effective VAE tiling policy: the request's explicit policy or the
+    // backend default. Applied by the pipeline and recorded in the bundle
+    // annotation, so the render is reproducible from its inputs.
+    let vae_tiling = recipe
+        .vae_tiling
+        .unwrap_or_else(honkbox_sd_core::VaeTiling::vendor_default);
     let prompt = req.prompt;
     let started = Instant::now();
     // NEW-3, engine level: the images job is registry-visible and
@@ -1211,6 +1257,7 @@ pub(crate) async fn post_images_generations(
                     txt2img,
                     format,
                     compression,
+                    vae_tiling,
                     Arc::clone(&cancel),
                     job_token.clone(),
                 )
@@ -1222,6 +1269,7 @@ pub(crate) async fn post_images_generations(
                     txt2img,
                     format,
                     compression,
+                    vae_tiling,
                     Arc::clone(&cancel),
                     job_token.clone(),
                     job.id(),
@@ -1286,6 +1334,7 @@ pub(crate) async fn post_images_generations(
             .map(super::nsfw::bundle_annotation)
             .collect();
         bundle_annotations.extend(placement_annotation.iter().cloned());
+        bundle_annotations.push(super::images_recipe::vae_tiling_annotation(vae_tiling));
         let bundle_inputs = crate::jobs::BundleInputs {
             model_slug: cell_slug.to_owned(),
             prompt: cell_prompt.to_owned(),

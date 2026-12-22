@@ -205,16 +205,18 @@ impl BakeMap {
 /// The Blender bake pass the pinned recipe uses for one map. `None` = the
 /// recipe defines no pass for this map; the Rust table must stay in lockstep
 /// with the recipe's `BAKE_TYPES` (a drift is asserted by a test), and a
-/// pass-less request is refused before any process starts.
+/// pass-less request is refused before any process starts. Metallic and
+/// height are pass-less by decision: no supported Blender build has a
+/// METALLIC or DISPLACEMENT bake pass, so they fail closed by name instead of
+/// being mapped onto a pass that would bake something else.
 #[must_use]
 pub fn recipe_bake_pass(map: BakeMap) -> Option<&'static str> {
     match map {
         BakeMap::Color => Some("DIFFUSE"),
         BakeMap::Normal => Some("NORMAL"),
         BakeMap::Roughness => Some("ROUGHNESS"),
-        BakeMap::Metallic => Some("METALLIC"),
+        BakeMap::Metallic | BakeMap::Height => None,
         BakeMap::Ao => Some("AO"),
-        BakeMap::Height => Some("DISPLACEMENT"),
     }
 }
 

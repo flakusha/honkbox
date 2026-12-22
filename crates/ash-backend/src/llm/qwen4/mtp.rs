@@ -360,9 +360,10 @@ impl MtpState {
 ///
 /// `last_hidden` is the target hidden row of `last_token` (as returned by
 /// [`super::Qwen4State::decode_token`]); the target state must already hold
-/// `last_token`. Verification runs on a copy of the target state, so a rejected
-/// draft never corrupts it, and the committed prefix is exactly the target's
-/// greedy continuation.
+/// `last_token`. Verification decodes the accepted prefix in place on the
+/// target, so the probe state is adopted as the committed state and the target
+/// continues exactly as plain greedy decode would. A mismatch stops before the
+/// mismatching token; a decode error rewinds the target to its pre-call state.
 ///
 /// # Errors
 ///
@@ -450,43 +451,39 @@ fn draft_and_verify_on(
     let checkpoint = mtp_state.copy();
     let drafted = mtp_state.draft(last_token, n_draft, geometry, weights, mtp, cancel, matmul)?;
 
-    // Verify on a copy: the target's next-token prediction must equal each
-    // draft in turn. The first mismatch ends the accepted prefix.
-    let mut probe = target.copy();
+    // Verify in place: the target's next-token prediction must equal each
+    // draft in turn. The first mismatch ends the accepted prefix, and the
+    // target then holds exactly that prefix, so the probe state is the commit
+    // state. Any decode error rewinds to the pre-step anchor.
+    let anchor = target.len();
     let mut prediction = argmax(&head_logits(last_hidden, geometry, weights, matmul)?);
     let mut accepted = Vec::new();
-    for &draft in &drafted {
-        if usize::try_from(draft).ok() != Some(prediction) {
-            break;
-        }
-        accepted.push(draft);
-        let hidden = match matmul {
-            Some(matmul) => probe.decode_token_gpu(draft, geometry, weights, matmul, cancel)?,
-            None => probe.decode_token(draft, geometry, weights, cancel)?,
-        };
-        prediction = argmax(&head_logits(&hidden, geometry, weights, matmul)?);
-    }
-
-    // Commit the accepted prefix; the target is deterministic, so it lands on
-    // exactly the probe's state. The queued hidden rows come from the committed
-    // state, not the probe.
-    let rows = if accepted.is_empty() {
-        Vec::new()
-    } else {
-        match matmul {
-            Some(matmul) => {
-                target.decode_chunk_gpu(&accepted, geometry, weights, matmul, cancel)?
+    let mut accepted_hidden = Vec::new();
+    let verified = (|| -> Result<(), VkError> {
+        for &draft in &drafted {
+            if usize::try_from(draft).ok() != Some(prediction) {
+                break;
             }
-            None => target.decode_chunk(&accepted, geometry, weights, cancel)?,
+            let hidden = match matmul {
+                Some(matmul) => {
+                    target.decode_token_gpu(draft, geometry, weights, matmul, cancel)?
+                }
+                None => target.decode_token(draft, geometry, weights, cancel)?,
+            };
+            accepted.push(draft);
+            prediction = argmax(&head_logits(&hidden, geometry, weights, matmul)?);
+            accepted_hidden.push(hidden);
         }
-    };
-    let hidden = if rows.is_empty() {
-        last_hidden.to_vec()
-    } else {
-        rows[rows.len() - geometry.hidden..].to_vec()
-    };
-    let accepted_hidden: Vec<Vec<f32>> =
-        rows.chunks(geometry.hidden).map(<[f32]>::to_vec).collect();
+        Ok(())
+    })();
+    if let Err(error) = verified {
+        target.rewind(anchor)?;
+        return Err(error);
+    }
+    let hidden = accepted_hidden
+        .last()
+        .cloned()
+        .unwrap_or_else(|| last_hidden.to_vec());
 
     // Resync the draft state: replay the anchor and every accepted draft but
     // the last, keeping the one-token trail so the next call can consume the

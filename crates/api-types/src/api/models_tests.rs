@@ -4,7 +4,7 @@
 //! `id`, the registry `slug`, or any declared alias — exactly and nothing
 //! else, so an unknown name never silently resolves to another entry.
 
-use super::{ModelCapabilities, ModelCatalogEntry, ModelKind, ModelModalities};
+use super::{ModelCapabilities, ModelCatalogEntry, ModelKind, ModelMetadata, ModelModalities};
 
 fn entry(id: &str, slug: &str, aliases: &[&str]) -> ModelCatalogEntry {
     ModelCatalogEntry {
@@ -73,4 +73,40 @@ fn id_and_slug_match_is_exact_case() {
     assert!(!entry.matches_name(" qwen-chat"));
     assert!(!entry.matches_name("llm:qwen-q4.gguf"));
     assert!(!entry.matches_name("qwen4"));
+}
+
+#[test]
+fn gguf_metadata_keeps_probed_arch_and_quant() {
+    let meta = ModelMetadata::Gguf(super::GgufMetadata {
+        version: 3,
+        tensor_count: 4,
+        name: None,
+        architecture: Some("Qwen35".to_owned()),
+        context_length: Some(262_144),
+        file_type: Some(15),
+        quant_label: Some("Q4_K_M".to_owned()),
+        quantization_version: Some(2),
+        general_type: None,
+        family_id: Some("qwen35".to_owned()),
+        probe_state: super::ProbeState::Ok,
+    });
+    let value = serde_json::to_value(&meta).expect("serialize metadata");
+    assert_eq!(value["format"], "gguf");
+    assert_eq!(value["architecture"], "Qwen35");
+    assert_eq!(value["file_type"], 15);
+    assert_eq!(value["quant_label"], "Q4_K_M");
+    assert_eq!(value["family_id"], "qwen35");
+    assert_eq!(value["probe_state"], "ok");
+}
+
+#[test]
+fn unreadable_metadata_states_the_probe_outcome() {
+    let meta = ModelMetadata::Unreadable(super::UnreadableMetadata {
+        container: "gguf".to_owned(),
+        probe_state: super::ProbeState::Failed,
+    });
+    let value = serde_json::to_value(&meta).expect("serialize metadata");
+    assert_eq!(value["format"], "unreadable");
+    assert_eq!(value["container"], "gguf");
+    assert_eq!(value["probe_state"], "failed");
 }

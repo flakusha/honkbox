@@ -205,6 +205,107 @@ fn qwen4_mtp_drafts_are_verified_against_the_greedy_target() {
     assert_eq!(target.len(), plain.len());
 }
 
+/// Compare rows bit for bit: adoption must reproduce the re-decode exactly,
+/// not merely within a tolerance.
+fn bits_eq(actual: &[f32], expected: &[f32], what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: length");
+    for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(a.to_bits(), e.to_bits(), "{what}[{index}]: {a} vs {e}");
+    }
+}
+
+/// Probe adoption must be bit-identical to the old commit path: the rows the
+/// in-place verify collects are exactly the rows a chunk re-decode of the
+/// accepted prefix produces, and rewinding the adopted state to the anchor
+/// reproduces the same continuation bit for bit.
+#[test]
+fn qwen4_mtp_adoption_is_bit_identical_to_redecode() {
+    let geometry = geometry();
+    let weights = mtp_model(&geometry);
+    let cancel = RequestCancel::new();
+    let policy = MtpPolicy { n_draft_max: 3 };
+    for prefix in [&[0_u32][..], &[1][..], &[1, 2][..]] {
+        let mut target = Qwen4State::new(&geometry, &weights).expect("target");
+        let hidden = prime(&mut target, prefix, &geometry, &weights, &cancel);
+        let anchor = target.len();
+        let anchor_token = *prefix.last().expect("prefix");
+        // The anchor state is the pre-step state the reference commit starts
+        // from, including exact rewind snapshots.
+        let anchor_state = target.copy();
+        let mut draft = MtpState::new(&geometry, &weights).expect("draft state");
+        let outcome = draft_and_verify(
+            &mut target,
+            &mut draft,
+            policy,
+            &hidden,
+            anchor_token,
+            &geometry,
+            &weights,
+            &cancel,
+        )
+        .expect("draft and verify");
+        assert_eq!(target.len(), anchor + outcome.accepted.len());
+
+        // The old commit path: one chunk decode of the accepted prefix.
+        let mut reference = anchor_state;
+        let committed = if outcome.accepted.is_empty() {
+            Vec::new()
+        } else {
+            reference
+                .decode_chunk(&outcome.accepted, &geometry, &weights, &cancel)
+                .expect("commit")
+        };
+        assert_eq!(reference.len(), target.len());
+        assert_eq!(
+            committed.len(),
+            outcome.accepted_hidden.len() * geometry.hidden
+        );
+        for (row, (adopted, expected)) in outcome
+            .accepted_hidden
+            .iter()
+            .zip(committed.chunks(geometry.hidden))
+            .enumerate()
+        {
+            bits_eq(
+                adopted,
+                expected,
+                &format!("prefix {prefix:?} row {row} hidden"),
+            );
+            let adopted_logits = project_logits(adopted, &geometry, &weights).expect("logits");
+            let expected_logits = project_logits(expected, &geometry, &weights).expect("logits");
+            bits_eq(
+                &adopted_logits,
+                &expected_logits,
+                &format!("prefix {prefix:?} row {row} logits"),
+            );
+        }
+        let last = outcome
+            .accepted_hidden
+            .last()
+            .cloned()
+            .unwrap_or_else(|| hidden.clone());
+        bits_eq(&outcome.hidden, &last, "last hidden");
+
+        // Mid-chunk rewind exactness: rewind to the anchor, replay the
+        // accepted prefix and compare the next hidden row bit for bit.
+        let mut rewound = target.copy();
+        rewound.rewind(anchor).expect("rewind");
+        for &token in &outcome.accepted {
+            rewound
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("replay");
+        }
+        let replayed = rewound
+            .decode_token(0, &geometry, &weights, &cancel)
+            .expect("replay probe");
+        let mut adopted = target.copy();
+        let expected = adopted
+            .decode_token(0, &geometry, &weights, &cancel)
+            .expect("adopted probe");
+        bits_eq(&replayed, &expected, "continuation after rewind");
+    }
+}
+
 #[test]
 fn qwen4_mtp_acceptance_rate_is_recorded() {
     let geometry = geometry();

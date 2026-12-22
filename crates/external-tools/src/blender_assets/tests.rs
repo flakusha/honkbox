@@ -409,6 +409,14 @@ fn the_bake_manifest_chains_hashes_versions_and_argv() {
 fn every_extended_map_and_thumbnail_has_a_role() {
     let dir = scratch("roles");
     let mut job = job_for(&dir);
+    let baked = [
+        BakeMap::Color,
+        BakeMap::Normal,
+        BakeMap::Roughness,
+        BakeMap::Ao,
+    ];
+    // Metallic and height have no bake pass; a result an external driver
+    // produced anyway still gets its role from the artifact file name.
     let maps = [
         BakeMap::Color,
         BakeMap::Normal,
@@ -420,7 +428,7 @@ fn every_extended_map_and_thumbnail_has_a_role() {
     job.stages = vec![
         AssetStage::UvUnpack { margin: 0.01 },
         AssetStage::Bake {
-            maps: maps.to_vec(),
+            maps: baked.to_vec(),
             resolution: 8,
         },
         AssetStage::Thumbnail {
@@ -530,49 +538,199 @@ fn a_result_without_a_view_record_keeps_the_pinned_lineage() {
     assert!(!bake.artifacts[0].view.use_cage);
 }
 
+/// The pinned pass table: each supported map is exactly the documented
+/// Blender bake pass, every one of them is a member of the bake pass enum the
+/// supported builds (2.83/3.6/4.5) expose, and the two DTO maps no build can
+/// bake have no mapping at all.
 #[test]
-fn every_bake_map_has_a_pass_in_the_embedded_recipe() {
-    for map in [
-        BakeMap::Color,
-        BakeMap::Normal,
-        BakeMap::Roughness,
-        BakeMap::Metallic,
-        BakeMap::Ao,
-        BakeMap::Height,
-    ] {
-        let pass = recipe_bake_pass(map)
-            .unwrap_or_else(|| panic!("no bake pass for map {} in the pinned recipe", map.name()));
-        let needle = format!("\"{}\": \"{}\",", map.name(), pass);
+fn the_bake_pass_table_matches_the_pinned_blender_enum() {
+    // bpy_types_enum_items/bake_pass_type_items.
+    const BLENDER_PASSES: &[&str] = &[
+        "COMBINED",
+        "AO",
+        "SHADOW",
+        "POSITION",
+        "NORMAL",
+        "UV",
+        "ROUGHNESS",
+        "EMIT",
+        "ENVIRONMENT",
+        "DIFFUSE",
+        "GLOSSY",
+        "TRANSMISSION",
+    ];
+    let pinned = [
+        (BakeMap::Color, "DIFFUSE"),
+        (BakeMap::Normal, "NORMAL"),
+        (BakeMap::Roughness, "ROUGHNESS"),
+        (BakeMap::Ao, "AO"),
+    ];
+    for (map, pass) in pinned {
+        assert_eq!(recipe_bake_pass(map), Some(pass), "{}", map.name());
         assert!(
-            RECIPE.contains(&needle),
-            "recipe BAKE_TYPES misses {needle}"
+            BLENDER_PASSES.contains(&pass),
+            "{pass} is not a Blender bake pass"
         );
     }
-    // metallic/height still resolve in the drift table above, but the recipe
-    // refuses them by name before any bake work starts: Blender offers no
-    // METALLIC and no DISPLACEMENT pass on any supported build.
-    assert!(RECIPE.contains("BAKE_UNSUPPORTED = (\"metallic\", \"height\")"));
-    assert!(RECIPE.contains("BAKE_SUPPORTED = (\"color\", \"normal\", \"roughness\", \"ao\")"));
-    let unsupported_message = "unsupported bake map: %s (Blender has no %s bake pass on any";
+    for map in [BakeMap::Metallic, BakeMap::Height] {
+        assert_eq!(
+            recipe_bake_pass(map),
+            None,
+            "{} must not be mapped onto a pass",
+            map.name()
+        );
+    }
+}
+
+/// A stub-`bpy` harness that drives the embedded recipe's bake dispatch
+/// without Blender: it records every `bpy.ops.object.bake(type=...)`, proves
+/// each supported map runs its pinned pass, and proves an unbakeable map is
+/// refused by name BEFORE any bake is recorded.
+const BAKE_DISPATCH_HARNESS: &str = r#"
+"""Drive the embedded recipe's bake dispatch without Blender."""
+import importlib.util
+import os
+import sys
+import types
+
+calls = []
+
+
+class Nodes:
+    def __init__(self):
+        self.active = None
+
+    def new(self, kind):
+        return types.SimpleNamespace(image=None, location=None)
+
+
+class Image:
+    def __init__(self, name=None, width=None, height=None):
+        self.name = name
+        self.filepath_raw = None
+        self.file_format = None
+
+    def save(self):
+        with open(self.filepath_raw, "wb") as handle:
+            handle.write(b"png")
+
+
+class Scene:
+    def __init__(self):
+        self.render = types.SimpleNamespace(engine=None)
+        self.cycles = types.SimpleNamespace(device=None, samples=None, use_denoising=None)
+        self.view_settings = types.SimpleNamespace(view_transform=None, display_device=None)
+
+
+bpy = types.ModuleType("bpy")
+bpy.context = types.SimpleNamespace(
+    scene=Scene(),
+    view_layer=types.SimpleNamespace(objects=types.SimpleNamespace(active=None)),
+)
+bpy.data = types.SimpleNamespace(images=types.SimpleNamespace(new=Image))
+bpy.ops = types.SimpleNamespace(
+    object=types.SimpleNamespace(
+        select_all=lambda **kwargs: None,
+        bake=lambda **kwargs: calls.append(kwargs["type"]),
+    )
+)
+sys.modules["bpy"] = bpy
+mathutils = types.ModuleType("mathutils")
+mathutils.Vector = object
+sys.modules["mathutils"] = mathutils
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location("honkbox_blender_asset", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def target():
+    tree = types.SimpleNamespace(nodes=Nodes())
+    material = types.SimpleNamespace(node_tree=tree)
+    data = types.SimpleNamespace(uv_layers=[object()], materials=[material])
+    return types.SimpleNamespace(data=data, select_set=lambda selected: None)
+
+
+def main():
+    recipe = load(sys.argv[1])
+    out = sys.argv[2]
+    os.makedirs(out, exist_ok=True)
+    expected = {"color": "DIFFUSE", "normal": "NORMAL", "roughness": "ROUGHNESS", "ao": "AO"}
+    assert recipe.BAKE_TYPES == expected, recipe.BAKE_TYPES
+    assert tuple(recipe.BAKE_SUPPORTED) == tuple(expected), recipe.BAKE_SUPPORTED
+    assert set(recipe.BAKE_UNSUPPORTED) == {"metallic", "height"}, recipe.BAKE_UNSUPPORTED
+    assert not set(recipe.BAKE_UNSUPPORTED) & set(recipe.BAKE_TYPES)
+    for name, pass_type in expected.items():
+        del calls[:]
+        recipe.bake_maps(target(), [name], 8, out, "asset")
+        assert calls == [pass_type], (name, calls)
+    del calls[:]
+    recipe.bake_maps(target(), list(expected), 8, out, "asset")
+    assert calls == list(expected.values()), calls
+    for name in ("metallic", "height"):
+        del calls[:]
+        try:
+            recipe.bake_maps(target(), ["color", name], 8, out, "asset")
+        except recipe.RecipeError as error:
+            assert name in str(error) and "unsupported bake map" in str(error), error
+        else:
+            raise AssertionError("an unbakeable map must be refused: " + name)
+        assert calls == [], (name, calls)
+    print("bake dispatch proof ok")
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
+#[test]
+fn every_supported_bake_map_executes_its_pinned_pass() {
+    let dir = scratch("bake-dispatch");
+    let recipe = dir.join("blender_asset.py");
+    std::fs::write(&recipe, RECIPE).expect("recipe source");
+    let harness = dir.join("bake_dispatch.py");
+    std::fs::write(&harness, BAKE_DISPATCH_HARNESS).expect("harness source");
+    let output = std::process::Command::new("python3")
+        .arg(&harness)
+        .arg(&recipe)
+        .arg(dir.join("out"))
+        .output()
+        .expect("run the bake dispatch proof");
     assert!(
-        RECIPE.contains(unsupported_message)
-            && RECIPE.contains("supported bake maps: %s")
-            && RECIPE.contains("% (map_name, BAKE_TYPES[map_name]"),
-        "the recipe must refuse unsupported maps with a named message"
+        output.status.success(),
+        "bake dispatch proof failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    let guard = RECIPE.find("BAKE_UNSUPPORTED").expect("refuse list");
-    let bake_call = RECIPE
-        .find("bpy.ops.object.bake(type=BAKE_TYPES[map_name])")
-        .expect("bake dispatch");
-    assert!(
-        guard < bake_call,
-        "the unsupported-pass guard must precede bpy.ops.object.bake"
-    );
-    // The recipe pins the data view transform for every bake.
-    assert!(RECIPE.contains("BAKE_VIEW_TRANSFORM = \"Standard\""));
-    assert!(RECIPE.contains("BAKE_DISPLAY_DEVICE = \"sRGB\""));
-    assert!(RECIPE.contains("view_settings.view_transform = BAKE_VIEW_TRANSFORM"));
-    assert!(RECIPE.contains("view_settings.display_device = BAKE_DISPLAY_DEVICE"));
+}
+
+#[test]
+fn a_map_without_a_pinned_bake_pass_is_refused_before_blender_starts() {
+    let dir = scratch("no-pass");
+    for map in [BakeMap::Metallic, BakeMap::Height] {
+        let mut job = job_for(&dir);
+        job.stages = vec![
+            AssetStage::UvUnpack { margin: 0.01 },
+            AssetStage::Bake {
+                maps: vec![BakeMap::Color, map],
+                resolution: 8,
+            },
+        ];
+        let err = run(
+            &job,
+            Path::new("/nonexistent/blender"),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect_err("must fail");
+        assert!(
+            matches!(&err, AssetError::InvalidJob(reason)
+                if reason.contains(map.name()) && reason.contains("no bake pass")),
+            "{err:?}"
+        );
+    }
 }
 
 #[test]

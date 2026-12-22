@@ -46,7 +46,9 @@ function localRow(entry: ModelCatalogEntry): HTMLElement {
     ? ""
     : entry.metadata.format === "gguf"
     ? entry.metadata.architecture ?? entry.metadata.name ?? "gguf"
-    : `${entry.metadata.dtypes.length} dtypes`;
+    : entry.metadata.format === "safetensors"
+    ? `${entry.metadata.dtypes.length} dtypes`
+    : `unreadable (${entry.metadata.probe_state})`;
 
   const ctx = entry.context_length === null ? "" : ` · ctx ${num(entry.context_length)}`;
   row.append(
