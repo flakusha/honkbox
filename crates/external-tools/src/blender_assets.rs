@@ -701,9 +701,15 @@ fn validate_job(job: &AssetJob) -> Result<(), AssetError> {
     {
         return Err(AssetError::InputMissing(path.display().to_string()));
     }
-    if job.prefix.is_empty() {
+    if job.prefix.is_empty()
+        || job.prefix == "."
+        || job.prefix == ".."
+        || job.prefix.contains('/')
+        || job.prefix.contains('\\')
+    {
         return Err(AssetError::InvalidJob(
-            "the artifact prefix is empty".into(),
+            "artifact prefix must be a plain filename component (no path separators or traversal)"
+                .into(),
         ));
     }
     planned_targets(job).map(|_| ())

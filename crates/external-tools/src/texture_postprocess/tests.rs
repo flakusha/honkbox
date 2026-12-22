@@ -156,6 +156,38 @@ fn empty_jobs_zero_tiles_and_missing_files_are_rejected() {
 }
 
 #[test]
+fn unsafe_job_name_is_rejected_before_probe() {
+    let scratch = Scratch::new("bad-name");
+    let dir = scratch.path();
+    let path = dir.join("albedo.png");
+    std::fs::write(&path, b"x").expect("fixture");
+    for name in ["../evil", "foo/bar", "foo\\bar", "", ".", ".."] {
+        let mut task = job(dir, vec![input(MapRole::Albedo, dir)]);
+        task.maps[0].path = path.clone();
+        task.name = name.to_string();
+        let err = run(
+            &task,
+            Path::new("oiiotool"),
+            Path::new("maketx"),
+            Duration::from_secs(1),
+        )
+        .expect_err("unsafe name must fail before probe");
+        assert!(
+            matches!(err, PostprocessError::InvalidJob(_)),
+            "{name:?}: {err:?}"
+        );
+        assert!(
+            err.to_string().contains("not a safe filename component"),
+            "{name:?}: {err}"
+        );
+        assert!(
+            err.tool_status().is_none(),
+            "{name:?}: unexpected tool probe"
+        );
+    }
+}
+
+#[test]
 fn argv_tags_colorspace_tiles_and_packs_orm_order() {
     let args = maketx_args(
         Path::new("albedo.png"),

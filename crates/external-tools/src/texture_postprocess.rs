@@ -502,6 +502,12 @@ pub fn validate_map_set(maps: &[InputMap]) -> Result<Vec<MapRole>, PostprocessEr
 /// Reject jobs that cannot produce an honest sidecar before spawning anything.
 fn validate(job: &PostprocessJob) -> Result<(), PostprocessError> {
     let bad = |reason: String| PostprocessError::InvalidJob(reason);
+    let name = job.name.as_str();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err(bad(format!(
+            "job name {name:?} is not a safe filename component"
+        )));
+    }
     validate_map_set(&job.maps)?;
     let tile = job.tile_size;
     if tile == 0 {

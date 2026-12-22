@@ -784,6 +784,25 @@ fn overlapping_bake_targets_are_rejected_before_blender_starts() {
 }
 
 #[test]
+fn unsafe_artifact_prefix_is_rejected_before_blender_starts() {
+    let dir = scratch("unsafe-prefix");
+    let mut job = job_for(&dir);
+    for prefix in ["../evil", "foo/bar", ".", "..", "foo\\bar"] {
+        job.prefix = prefix.to_owned();
+        let err = run(
+            &job,
+            Path::new("/nonexistent/blender"),
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .expect_err(prefix);
+        assert!(
+            matches!(&err, AssetError::InvalidJob(reason) if reason.contains("prefix")),
+            "{prefix}: {err:?}"
+        );
+    }
+}
+#[test]
 fn quadriflow_failure_cannot_be_published_as_manifest_success() {
     let dir = scratch("quadriflow-failure");
     let mut job = job_for(&dir);
