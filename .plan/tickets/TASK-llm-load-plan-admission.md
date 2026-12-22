@@ -57,3 +57,29 @@ The startup eager construction no longer bypasses admission (lane wave24-D2, wor
 - Not covered: `serve()` startup itself (the eager region is not reachable from a `TestServer` without refactor beyond the lane's owned files); the tests pin the decision helper against the real process ledger (held slot → `Busy`, free slot → admitted lease holds the slot) and the refusal outcome at the server surface (`GET /v1/memory` with the stub outcome app reports no resident llm).
 
 **Resolved:** 2026-11-29 registry-driven close: git issue b7bc2db (registry tip: 746a851 Konstantin Fedotov Auto-closed: ticket TASK-LLM-LOAD-PLAN-ADMISSION marked done in index.jso)
+
+## Verified (all-backends audit, wave1 Lane C, 2026-12-22 — master `0d2abe51`, D2 landed `f7510092`)
+
+Per-backend audit of load-plan admission (budget/demand reserved BEFORE load, lease held across load, named refusal when over). Box 2 REMAINS UNTICKED: two CLI paths in `crates/server/src/main.rs` use kind-only admission, not the shared `LlmLoadPlan` demand path (blockers below; `main.rs` is Lane A's seam this wave and was not touched).
+
+| Backend path | Verdict | Evidence |
+|---|---|---|
+| llama.cpp serve eager | ADMITTED (plan demand) | `main.rs:550-587` `admit_eager_llm` builds `LlmLoadPlan` from `swap::catalog_llm_inputs` and `plan.admit(global())` (:580) BEFORE any load; lease held across `make_llm` `main.rs:1252-1266`; Busy/Oversized named at :1233-1244 (`Oversized` carries the ledger `what`). Tests: `eager_admission_tests` 3 passed this lane. |
+| llama.cpp swap reload | ADMITTED (plan demand) | `swap.rs:1257-1275` `catalog_llm_loader`: `plan.admit` before `LlamaCppLlm::load`, lease held across load; Oversized -> `SwapError::OverBudget` naming slug + `what` (:1260-1264, 503 contract), Busy -> 429 (:1266). No dedicated swap-loader admission test exists (test-coverage gap, not enforcement). |
+| Ash LLM serve eager | ADMITTED (same plan helper) | `main.rs:556-559` admits `LlamaCpp | Ash` through the identical `admit_eager_llm`/`LlmLoadPlan` path; lease held across `backends::make_llm` Ash arm -> `AshLlmPipeline::load` (`backends.rs:284-287`). Caveat: demand derives from llama.cpp-oriented `LlmOptions` (KV ceiling, MoE scratch) — conservative upper bound for Ash; held/free-slot test parametrizes `LlamaCpp` only (`main.rs:2032-2047`). Ash has no swap reload path (`build_swap_manager` gated to `LlamaCpp`, `main.rs:616`). |
+| Stub LLM | N/A by construction | Zero bytes; explicitly classified `NotApplicable` (`main.rs:560-562`), pinned by test `main.rs:1988-2004`. |
+| Attached / managed llama-server (external) | N/A in-process; spawn admitted | No local weights touched (Attached probes loopback HTTP). Managed app start acquires `ResourceKind::Llm` before spawn (`apps.rs:401-407`; zero-demand variant only when chat-consuming managed mode delegates the GPU slot to per-request chat leases, comment :399-400). The external process own model load cannot be plan-stat in-process — documented boundary. |
+| sd-cpp (`SdCppPipeline`) | Lazy load; per-generation admission | Constructor loads nothing (`crates/sd-core/src/lib.rs:749-752`); generation admits `ResourceKind::Sd` (`routes/images_generate.rs:1097` and siblings) with configured Sd demand -> named 429/503. CLI `generate` reserves before `make_sd` (`main.rs:1518`). No `SdLoadPlan` type exists; this ticket seam is LLM. |
+| Ash SD (`AshSdPipeline`) | Lazy bind; per-generation admission | `new_with_vocab_dir` only binds device+path (`crates/ash-backend/src/sd.rs:87-97`); same Sd per-generation admission as sd-cpp. Internal device capacity gate at `sd.rs:106-108`. |
+| External tools (ComfyUI etc.) | No in-process weight load | Managed-app spawn admits its `ResourceKind` before spawn (`apps.rs:395-407`); explicit ComfyUI routing in `make_sd` refuses loudly by name (`backends.rs:413-418`). |
+| `jobs_registry` | N/A | Job state machine only; no pipeline construction or load paths (no `make_llm`/`LlmLoadPlan` load sites). |
+
+Demand accounting re-verified: `LlmLoadPlan::memory_demand` (`crates/llm-worker/src/load_plan.rs:317-338`) books weights + projector at on-disk bytes x4 (`file_bytes` :26-29, `DEQUANT_FACTOR`), KV at configured ceiling on the owning side, MoE expert-cache bytes into scratch (:299-332); `plan.admit` refuses Oversized before any load (:346-358). Gates this lane (`CARGO_TARGET_DIR=/tmp/honkbox/cargo-e2e`, slot polled free, /tmp 78G avail): `cargo test --locked -p honkbox-llm-worker load_plan` 9 passed/0 failed; `cargo test --locked -p honkbox-server --bin honkbox eager_admission` 3 passed/0 failed. No code changed (audit + ticket only), so fmt/clippy gates do not apply.
+
+### Blockers (precise; NOT fixed this lane — `main.rs` untouched per assignment)
+
+1. `chat` CLI (`main.rs:1654-1667`): kind-only `try_acquire(ResourceKind::Llm)` before `make_llm` — busy slot refused by name, but over-budget-by-bytes model not refused by plan demand. Fix: build `LlmLoadPlan` from resolved path + `swap::llm_options(...)` (mirror `admit_eager_llm`) and `plan.admit(...)`; keep lease across load+inference.
+2. `logits` CLI (`main.rs:1743-1744`): unconditional kind-only `try_acquire(Llm)` — no plan demand, acquires even for stub/attached. Fix: same plan-admission replacement gated to `LlamaCpp | Ash`.
+3. Out-of-ticket observation (non-LLM): `transcribe`/`synthesize` CLIs construct via `make_stt`/`make_tts` BEFORE `try_acquire` (`main.rs:1834` vs :1845, :1901 vs :1911) despite Reserve-BEFORE comments; constructor eagerness unverified this lane.
+
+Once blockers 1-2 land, Box 2 can be ticked and this ticket closed. Status remains in progress.
