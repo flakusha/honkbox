@@ -212,6 +212,37 @@ fn catalog_from_entries(
     }
 }
 
+/// Kind-default capability derivation shared by `catalog_entry`: starts
+/// from `ModelCapabilities::for_kind` and applies the on-disk vision and
+/// LLM-embedding detection flips before operator overrides run.
+fn detected_defaults(kind: ModelKind, entry: &honkbox_registry::CatalogEntry) -> ModelCapabilities {
+    let mut capabilities = ModelCapabilities::for_kind(kind);
+    // Vision chat (REQ-8): a projector file named `mmproj*.gguf` is not
+    // chat weights (loading one as a chat model would produce garbage), so
+    // its chat default flips off; a text model with a sibling mmproj
+    // projector is vision-capable — but only when this build compiles the
+    // mtmd path (`llm-vision` feature), so `/v1/models` never advertises
+    // vision the pipeline cannot serve. Operator overrides below still win.
+    if honkbox_registry::is_mmproj_file(&entry.path) {
+        capabilities.chat = false;
+    } else if kind == ModelKind::Llm
+        && honkbox_llm_worker::VISION_COMPILED
+        && honkbox_registry::sibling_mmproj(&entry.path).is_some()
+    {
+        capabilities.vision = true;
+    }
+    // LLM embedding detection (REQ registry `is_llm_embedding_candidate`):
+    // a `bert`-family (or token-matched) encoder is never usable chat
+    // weights — flip the Llm defaults to embeddings-capable, chat off, and
+    // let `completion` follow `chat` as everywhere else. Operator overrides
+    // below still win.
+    if kind == ModelKind::Llm && entry.is_llm_embedding_candidate() {
+        capabilities.embeddings = true;
+        capabilities.chat = false;
+    }
+    capabilities.completion = capabilities.chat;
+    capabilities
+}
 /// Decision-checkpoint probe: GGUF `general.architecture` is the llama.cpp
 /// decision family (the only family the `/v1/systemone` route treats as
 /// decision-capable). Unknown/non-GGUF headers are never decision models.
@@ -224,7 +255,12 @@ fn is_decision_checkpoint(metadata: &Option<honkbox_registry::ModelFileMetadata>
 /// own field. Capability defaults derive from the (possibly reclassified)
 /// kind, then on-disk vision reality (a sibling mmproj projector; a
 /// projector file itself is not chat weights), then operator declarations
-/// win; loop-lore's flat fields mirror the nested `capabilities` object.
+/// win. Between vision and overrides, an obvious LLM embedding model (the
+/// registry's `is_llm_embedding_candidate` header-first signal, kind still
+/// `Llm`) is advertised embeddings-capable with chat off — an embedding
+/// encoder served as chat yields garbage, and a chat model on the embedding
+/// path likewise. loop-lore's flat fields mirror the nested `capabilities`
+/// object.
 pub(super) fn catalog_entry(
     entry: honkbox_registry::CatalogEntry,
     bindings: &super::bindings::ModelBindings,
@@ -257,22 +293,7 @@ pub(super) fn catalog_entry(
             honkbox_registry::ModelKind::Unknown => ModelKind::Unknown,
         }
     };
-    let mut capabilities = ModelCapabilities::for_kind(kind);
-    // Vision chat (REQ-8): a projector file named `mmproj*.gguf` is not
-    // chat weights (loading one as a chat model would produce garbage), so
-    // its chat default flips off; a text model with a sibling mmproj
-    // projector is vision-capable — but only when this build compiles the
-    // mtmd path (`llm-vision` feature), so `/v1/models` never advertises
-    // vision the pipeline cannot serve. Operator overrides below still win.
-    if honkbox_registry::is_mmproj_file(&entry.path) {
-        capabilities.chat = false;
-    } else if kind == ModelKind::Llm
-        && honkbox_llm_worker::VISION_COMPILED
-        && honkbox_registry::sibling_mmproj(&entry.path).is_some()
-    {
-        capabilities.vision = true;
-    }
-    capabilities.completion = capabilities.chat;
+    let mut capabilities = detected_defaults(kind, &entry);
     if let Some(overrides) = overrides {
         if let Some(chat) = overrides.chat {
             capabilities.chat = chat;

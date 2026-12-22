@@ -118,6 +118,19 @@ impl GgufMetadata {
             _ => None,
         }
     }
+
+    /// `true` when `general.architecture` is one of the known embedding-model
+    /// arches ([`EMBEDDING_ARCHES`]): a header-first signal that this GGUF is
+    /// an embedding (dense-vector) model, never chat weights. `false` when the
+    /// header omits the architecture or names anything else.
+    #[must_use]
+    pub fn is_embedding_arch(&self) -> bool {
+        self.architecture
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|arch| EMBEDDING_ARCHES.contains(&arch.as_str()))
+    }
 }
 
 /// Probe the GGUF quant identity from a model path with one header read.
@@ -180,6 +193,15 @@ pub enum ModelFileMetadata {
     /// `.safetensors`: `HuggingFace` container header.
     Safetensors(SafetensorsMetadata),
 }
+
+/// GGUF `general.architecture` values that identify embedding (dense-vector)
+/// models: exact match on the lowercased, trimmed arch id. These arches are
+/// encoder-only embedding/reranker families in llama.cpp — a `bert`-family
+/// GGUF is never chat weights. Deliberately short and exact: a filename
+/// fallback exists for header-less files, but an unlisted arch (e.g. a chat
+/// fine-tune of an embedding family) must stay undetected — false positives
+/// are worse than false negatives.
+const EMBEDDING_ARCHES: &[&str] = &["bert", "nomic-bert", "jina-bert-v2", "gemma-embedding"];
 
 /// How much of a weight file's header the one probe pass could read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

@@ -864,7 +864,26 @@ export interface LadderStep {
  * routes (`salvo_routes/{specials,generation,models_runtime}.rs`). Each body
  * is the minimal valid payload the handler accepts.
  */
-export function ladderSteps(slugs: Record<string, string>): LadderStep[] {
+export function sdPrompt(runId: string): string {
+  return runId === "" ? "dogfood smoke" : `dogfood smoke ${runId}`;
+}
+
+/** Optional per-run inputs for `ladderSteps`. */
+export interface LadderOptions {
+  /** Run-unique token stamped into the sd prompt (see `sdPrompt`). */
+  runId?: string;
+  /**
+   * Voiced WAV bytes for the stt leg (env fixture). When absent the leg
+   * falls back to the silent `tinyWavBytes` WAV.
+   */
+  sttAudio?: Uint8Array<ArrayBuffer>;
+}
+
+export function ladderSteps(
+  slugs: Record<string, string>,
+  options: LadderOptions = {},
+): LadderStep[] {
+  const runId = options.runId ?? "";
   const steps: LadderStep[] = [];
   if (slugs.llm !== undefined) {
     steps.push({
@@ -893,7 +912,7 @@ export function ladderSteps(slugs: Record<string, string>): LadderStep[] {
         new Request(`${base}/v1/images/generations`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: slug, prompt: "dogfood smoke", size: "64x64" }),
+          body: JSON.stringify({ model: slug, prompt: sdPrompt(runId), size: "64x64" }),
         }),
     });
   }
@@ -920,7 +939,8 @@ export function ladderSteps(slugs: Record<string, string>): LadderStep[] {
       request: (base, slug) => {
         const form = new FormData();
         form.append("model", slug);
-        form.append("file", new Blob([tinyWavBytes()], { type: "audio/wav" }), "dogfood.wav");
+        const audio = options.sttAudio ?? tinyWavBytes();
+        form.append("file", new Blob([audio], { type: "audio/wav" }), "dogfood.wav");
 
         return new Request(`${base}/v1/audio/transcriptions`, {
           method: "POST",
@@ -949,10 +969,13 @@ async function runLeg(step: LadderStep, base: string, slug: string): Promise<Leg
 
     const wallMs = Math.round(performance.now() - started);
     const text = await res.text();
-    return { ok: res.ok, status: res.status, wallMs, detail: text.slice(0, 400) };
+    // Success rows keep a short head; failure rows keep a bounded TAIL of
+    // the body/stderr so the deeper error context is retained (2 KiB cap).
+    const detail = res.ok ? text.slice(0, 400) : text.slice(-2048);
+    return { ok: res.ok, status: res.status, wallMs, detail };
   } catch (error) {
     const wallMs = Math.round(performance.now() - started);
-    return { ok: false, status: 0, wallMs, detail: String(error).slice(0, 400) };
+    return { ok: false, status: 0, wallMs, detail: String(error).slice(-2048) };
   }
 }
 
@@ -963,6 +986,22 @@ function rowBase(commit: string): Pick<RegistryRow, "schema" | "date" | "commit"
     commit,
     device: { name: "dogfood", vendor: "cpu" },
   };
+}
+
+// Voiced STT fixture resolution: fail fast with a named error (same style
+// as `resolveBinary`) before the server is spawned.
+export async function resolveSttAudio(
+  wavPath: string | undefined,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  if (!wavPath) {
+    return undefined;
+  }
+  if (!(await Bun.file(wavPath).exists())) {
+    throw new Error(
+      `dogfood: HONKBOX_DOGFOOD_STT_WAV points at a missing file: ${wavPath}`,
+    );
+  }
+  return new Uint8Array(await Bun.file(wavPath).arrayBuffer());
 }
 
 function newRecordId(): string {
@@ -1060,18 +1099,18 @@ function chatRequest(base: string, slug: string): Request {
   });
 }
 
-function imageRequest(base: string, slug: string): Request {
+function imageRequest(base: string, slug: string, runId = ""): Request {
   return new Request(`${base}/v1/images/generations`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: slug, prompt: "dogfood smoke", size: "64x64" }),
+    body: JSON.stringify({ model: slug, prompt: sdPrompt(runId), size: "64x64" }),
   });
 }
 
-function sttRequest(base: string, slug: string): Request {
+function sttRequest(base: string, slug: string, audio?: Uint8Array<ArrayBuffer>): Request {
   const form = new FormData();
   form.append("model", slug);
-  form.append("file", new Blob([tinyWavBytes()], { type: "audio/wav" }), "dogfood.wav");
+  form.append("file", new Blob([audio ?? tinyWavBytes()], { type: "audio/wav" }), "dogfood.wav");
   return new Request(`${base}/v1/audio/transcriptions`, { method: "POST", body: form });
 }
 
@@ -1276,6 +1315,7 @@ async function runFamilyLeg(
   slug: string,
   backend: string,
   lane: string,
+  inputs: LadderOptions = {},
 ): Promise<VerdictClass> {
   let outcome: HttpOutcome;
   let route = "";
@@ -1287,12 +1327,12 @@ async function runFamilyLeg(
     }
     case "sd": {
       route = "/v1/images/generations";
-      outcome = await fetchTimed(imageRequest(base, slug), legTimeoutMs("sd"));
+      outcome = await fetchTimed(imageRequest(base, slug, inputs.runId ?? ""), legTimeoutMs("sd"));
       break;
     }
     case "stt": {
       route = "/v1/audio/transcriptions";
-      outcome = await fetchTimed(sttRequest(base, slug), legTimeoutMs("stt"));
+      outcome = await fetchTimed(sttRequest(base, slug, inputs.sttAudio), legTimeoutMs("stt"));
       break;
     }
     case "tts": {
@@ -1760,6 +1800,16 @@ async function main(): Promise<number> {
   const evidenceDir = join(repoRoot, ".tmp", "intercom", "evidence");
   const commit = await gitCommit();
   const runner = makeRunner(commit, evidenceDir);
+  // Per-run unique token: stamped into the sd prompt so no run can replay
+  // a deterministic bundle-cache entry from an earlier identical request.
+  const runId = randomUUID().slice(0, 8);
+  const sttWavPath = process.env.HONKBOX_DOGFOOD_STT_WAV;
+  const sttAudio = await resolveSttAudio(sttWavPath);
+  if (sttWavPath) {
+    console.error(
+      `dogfood: stt leg using voiced fixture ${sttWavPath} (${sttAudio!.byteLength} bytes)`,
+    );
+  }
 
   const finish = (): number => {
     const counts = { pass: 0, fail: 0, skip: 0 };
@@ -1792,7 +1842,7 @@ async function main(): Promise<number> {
 
         const models = (await modelsRes.json()) as { data?: CatalogEntry[]; };
         const slugs = firstSlugPerKind(models.data ?? []);
-        for (const step of ladderSteps(slugs)) {
+        for (const step of ladderSteps(slugs, { runId, sttAudio })) {
           const slug = slugs[step.kind]!;
           const outcome = await runLeg(step, base, slug);
           await runner.record(
@@ -1975,6 +2025,7 @@ async function main(): Promise<number> {
             decision.slug!,
             backendIdFor(decision.family),
             "dogfood-real",
+            { runId, sttAudio },
           );
         }
 

@@ -303,6 +303,16 @@ impl CatalogEntry {
     pub fn checksum_state(&self) -> artifact_meta::ChecksumState {
         artifact_meta::checksum_state(&self.path)
     }
+
+    /// The crate-level `is_llm_embedding_candidate` for this entry:
+    /// header-first,
+    /// LLM-kind-only detection of an obvious embedding (dense-vector) model.
+    /// The additive capability signal for `/v1/embeddings`; it never changes
+    /// [`ModelKind`], so textual-inversion `Embedding` entries are unaffected.
+    #[must_use]
+    pub fn is_llm_embedding_candidate(&self) -> bool {
+        is_llm_embedding_candidate(self.kind, &self.path, self.metadata.as_ref())
+    }
 }
 
 /// Reads a few KB of header per file (GGUF/safetensors probing, see
@@ -454,7 +464,7 @@ fn fallback_kind(root: RootKind, category: &str) -> ModelKind {
 fn is_draft_arch(architecture: Option<&str>) -> bool {
     architecture.is_some_and(|arch| {
         let arch = arch.to_ascii_lowercase();
-        ["eagle", "medusa", "mtp", "dflash"]
+        ["eagle", "medusa", "mtp", "dflash", "dspark"]
             .iter()
             .any(|marker| arch.contains(marker))
     })
@@ -485,11 +495,72 @@ fn is_draft_file_name(path: &Path) -> bool {
         .any(|token| {
             matches!(
                 token,
-                "eagle" | "eagle3" | "medusa" | "mtp" | "dflash" | "dflash2"
+                "eagle" | "eagle3" | "medusa" | "mtp" | "dflash" | "dflash2" | "dspark"
             )
         })
 }
 
+/// LLM-root embedding file-name tokens, the last-resort fallback when no
+/// GGUF header (or no declared architecture) is available. Token, not
+/// substring, match on the same separator-split stem pieces as
+/// `is_draft_file_name` (token rule): `greatest.safetensors` is not an
+/// embedding model.
+/// Family ids only (`bge`/`gte`/`e5`, plus `embed`); generic words are
+/// excluded — false positives would flip a chat model's capability signal.
+fn is_llm_embedding_file_name(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    stem.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| matches!(token, "bge" | "gte" | "e5" | "embed"))
+}
+
+/// Additive detection signal for LLM embedding models (dense-vector
+/// encoders served by `/v1/embeddings`): `true` only for [`ModelKind::Llm`]
+/// entries, header-first. A probed GGUF whose declared `general.architecture`
+/// is a known embedding arch (the registry's embedding-arch table, via
+/// `GgufMetadata::is_embedding_arch`) decides on its own — a declared chat
+/// arch always wins over a suggestive file name. Only when no declared arch
+/// exists does the conservative file-name token fallback
+/// (`is_llm_embedding_file_name`) apply, and only for `.gguf` files
+/// (case-insensitive): non-GGUF weights such as an `Llm`-root
+/// `.safetensors` encoder can never be served by the embedding path, so
+/// they never match. This never changes the entry's
+/// [`ModelKind`] (textual-inversion [`ModelKind::Embedding`] semantics are
+/// untouched); it is the flag a capability derivation reads to advertise
+/// `capabilities.embeddings` for an obvious embedding GGUF. Detection only:
+/// no runtime execution claim.
+#[must_use]
+pub fn is_llm_embedding_candidate(
+    kind: ModelKind,
+    path: &Path,
+    metadata: Option<&ModelFileMetadata>,
+) -> bool {
+    if kind != ModelKind::Llm {
+        return false;
+    }
+    match metadata {
+        Some(ModelFileMetadata::Gguf(meta)) => {
+            let declared = meta
+                .architecture
+                .as_deref()
+                .is_some_and(|arch| !arch.trim().is_empty());
+            if declared {
+                meta.is_embedding_arch()
+            } else {
+                is_llm_embedding_file_name(path)
+            }
+        }
+        _ => {
+            // The file-name fallback is GGUF-only (case-insensitive): a
+            // non-GGUF file in an Llm root cannot be served as embeddings.
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+                && is_llm_embedding_file_name(path)
+        }
+    }
+}
 /// Qwen3-ASR / QwenCleo-ASR package path (audio.cpp safetensors layout).
 /// Matches directory/file names; used when tensor probing is unavailable.
 fn is_qwen3_asr_path(path: &Path) -> bool {

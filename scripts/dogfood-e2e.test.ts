@@ -26,6 +26,9 @@ import {
   tinyPngBytes,
   tinyWavBytes,
   validateRow,
+  resolveSttAudio,
+  sdPrompt,
+  ladderSteps,
 } from "./dogfood-e2e";
 
 function validRow(overrides: Partial<RegistryRow> = {}): RegistryRow {
@@ -195,6 +198,77 @@ describe("tinyWavBytes", () => {
     expect(wav.byteLength).toBe(44 + 32);
     expect(new TextDecoder().decode(wav.slice(0, 4))).toBe("RIFF");
     expect(new TextDecoder().decode(wav.slice(8, 12))).toBe("WAVE");
+  });
+});
+
+describe("sdPrompt", () => {
+  test("stamps the run id so cache keys cannot replay across runs", () => {
+    expect(sdPrompt("ab12cd34")).toBe("dogfood smoke ab12cd34");
+    expect(sdPrompt("ab12cd34")).not.toBe(sdPrompt("ff09ee11"));
+  });
+
+  test("keeps the bare prompt when no run id is given", () => {
+    expect(sdPrompt("")).toBe("dogfood smoke");
+  });
+});
+
+describe("ladderSteps run variation", () => {
+  const bodyOf = async (step: ReturnType<typeof ladderSteps>[number]): Promise<string> => {
+    const req = step.request("http://localhost", "sd:x.safetensors");
+    return JSON.stringify(await req.json());
+  };
+
+  test("two runs with different run ids produce different sd prompts", async () => {
+    const slugs = { sd: "sd:x.safetensors" };
+    const a = await bodyOf(ladderSteps(slugs, { runId: "run-a" })[0]!);
+    const b = await bodyOf(ladderSteps(slugs, { runId: "run-b" })[0]!);
+    expect(a).toContain("dogfood smoke run-a");
+    expect(b).toContain("dogfood smoke run-b");
+    expect(a).not.toBe(b);
+  });
+
+  test("default call shape keeps the bare prompt", async () => {
+    expect(await bodyOf(ladderSteps({ sd: "sd:x.safetensors" })[0]!)).toContain("dogfood smoke");
+  });
+
+  test("stt leg uses the voiced fixture bytes when provided", async () => {
+    const voiced = tinyWavBytes(64);
+    const step = ladderSteps({ stt: "stt:x.bin" }, { sttAudio: voiced })[0]!;
+    const form = await step.request("http://localhost", "stt:x.bin").formData();
+    expect(form.get("file")).toBeInstanceOf(Blob);
+    expect((form.get("file") as Blob).size).toBe(voiced.byteLength);
+  });
+
+  test("stt leg falls back to the silent WAV without a fixture", async () => {
+    const step = ladderSteps({ stt: "stt:x.bin" })[0]!;
+    const form = await step.request("http://localhost", "stt:x.bin").formData();
+    expect((form.get("file") as Blob).size).toBe(tinyWavBytes().byteLength);
+  });
+});
+
+describe("resolveSttAudio", () => {
+  test("returns undefined without an env value", async () => {
+    expect(await resolveSttAudio(undefined)).toBeUndefined();
+  });
+
+  test("reads the fixture bytes for an existing file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dogfood-stt-"));
+    const wav = join(dir, "voiced.wav");
+    await Bun.write(wav, tinyWavBytes(64));
+    try {
+      const bytes = await resolveSttAudio(wav);
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      expect(bytes!.byteLength).toBe(tinyWavBytes(64).byteLength);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("throws a named error for a missing fixture", async () => {
+    const missing = join(tmpdir(), "dogfood-stt-missing.wav");
+    expect(resolveSttAudio(missing)).rejects.toThrow(
+      "HONKBOX_DOGFOOD_STT_WAV points at a missing file",
+    );
   });
 });
 

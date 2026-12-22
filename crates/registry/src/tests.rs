@@ -1056,3 +1056,147 @@ fn scan_three_roots_same_slug_keep_first() {
     assert_eq!(found[0].path, dirs[0].join("m.gguf"));
     assert_eq!(found[0].bytes, 1);
 }
+
+/// LLM embedding-model detection (`is_llm_embedding_candidate`): header-first
+/// via the GGUF architecture, conservative file-name token fallback only when
+/// no declared arch exists, and a plain chat GGUF never matches.
+#[test]
+fn llm_embedding_candidate_detection() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-embed-detect-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    let bert = gguf_bytes(&[("general.architecture", "bert"), ("general.name", "bge-m3")]);
+    let chat = gguf_bytes(&[("general.architecture", "llama")]);
+    let files: &[(&str, &[u8])] = &[
+        // Positive (header): a `bert`-family GGUF is an embedding model.
+        ("embed/bge-m3.gguf", &bert),
+        // Negative (header): a plain chat GGUF stays chat.
+        ("chat/model.gguf", &chat),
+        // Positive (fallback): garbage bytes (no header), family token.
+        ("fallback/e5-base-v2.gguf", b"nope"),
+        // Negative (fallback): garbage bytes, no family token.
+        ("fallback/chat-model.gguf", b"nope"),
+        // Negative (header beats name): declared chat arch + token name.
+        ("named/e5-named-chat.gguf", &chat),
+        // Negative (tokenization): `greatest` contains `gte` as a substring,
+        // not as a token.
+        ("tokens/greatest.gguf", b"nope"),
+    ];
+    for (rel, bytes) in files {
+        let path = llm.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let entries = catalog(&ModelRoots {
+        llm_dirs: vec![llm],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    });
+    std::fs::remove_dir_all(&base).unwrap();
+    let detected: std::collections::HashMap<&str, bool> = entries
+        .iter()
+        .map(|e| (e.slug.as_str(), e.is_llm_embedding_candidate()))
+        .collect();
+    assert_eq!(detected.len(), 6, "{detected:?}");
+    // Header-first: arch decides, and the kind stays `Llm` — this is a
+    // capability flag, not a reclassification.
+    let bert_entry = entries
+        .iter()
+        .find(|e| e.slug == "llm:embed/bge-m3.gguf")
+        .unwrap();
+    assert_eq!(bert_entry.kind, ModelKind::Llm);
+    assert!(bert_entry.is_llm_embedding_candidate());
+    assert!(
+        !detected["llm:chat/model.gguf"],
+        "plain chat GGUF unchanged"
+    );
+    assert!(detected["llm:fallback/e5-base-v2.gguf"], "token fallback");
+    assert!(!detected["llm:fallback/chat-model.gguf"]);
+    // A declared chat architecture always beats a suggestive file name.
+    assert!(!detected["llm:named/e5-named-chat.gguf"]);
+    // Token, not substring: `greatest` is not `gte`.
+    assert!(!detected["llm:tokens/greatest.gguf"]);
+}
+
+/// The file-name fallback is GGUF-only: an `Llm`-root `.safetensors`
+/// encoder with an embedding token in its name and no probed metadata
+/// never advertises embeddings (the embedding path cannot serve it).
+#[test]
+fn llm_embedding_candidate_ignores_non_gguf_files() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-embed-nongguf-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    std::fs::create_dir_all(&llm).unwrap();
+    std::fs::write(llm.join("bge-x.safetensors"), b"nope").unwrap();
+    let entries = catalog(&ModelRoots {
+        llm_dirs: vec![llm],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    });
+    std::fs::remove_dir_all(&base).unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.slug == "llm:bge-x.safetensors")
+        .unwrap();
+    assert_eq!(entry.kind, ModelKind::Llm);
+    assert!(!entry.is_llm_embedding_candidate());
+}
+
+/// `DSpark` draft detection (N2): the `dspark` arch id and the `dspark`
+/// file-name token classify obvious `DSpark` drafts as
+/// [`ModelKind::SpeculativeDecoder`]; a plain chat GGUF is unchanged, and the
+/// token rule stays word-boundary exact. Detection only: no runtime claim.
+#[test]
+fn dspark_draft_detection() {
+    let base = honkbox_residency::bucket_dir("registry-tests")
+        .expect("tmp bucket")
+        .join(format!("honkbox-dspark-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let llm = base.join("llm");
+    let chat = gguf_bytes(&[("general.architecture", "llama")]);
+    let dspark = gguf_bytes(&[("general.architecture", "dspark")]);
+    let files: &[(&str, &[u8])] = &[
+        // Positive (arch): header says `dspark`.
+        ("arch/dspark-draft.gguf", &dspark),
+        // Positive (file name): garbage bytes (no header), token in name.
+        ("name/model-dspark.gguf", b"nope"),
+        // Negative: plain chat GGUF stays chat.
+        ("chat/model.gguf", &chat),
+        // Negative (tokenization): `spark` alone is not `dspark`.
+        ("boundary/model-spark.gguf", &chat),
+    ];
+    for (rel, bytes) in files {
+        let path = llm.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let entries = catalog(&ModelRoots {
+        llm_dirs: vec![llm],
+        comfyui_dirs: Vec::new(),
+        stt_dirs: Vec::new(),
+        tts_dirs: Vec::new(),
+        ocr_dirs: Vec::new(),
+    });
+    std::fs::remove_dir_all(&base).unwrap();
+    let kinds: std::collections::HashMap<&str, ModelKind> =
+        entries.iter().map(|e| (e.slug.as_str(), e.kind)).collect();
+    assert_eq!(kinds.len(), 4, "{kinds:?}");
+    assert_eq!(
+        kinds["llm:arch/dspark-draft.gguf"],
+        ModelKind::SpeculativeDecoder
+    );
+    assert_eq!(
+        kinds["llm:name/model-dspark.gguf"],
+        ModelKind::SpeculativeDecoder
+    );
+    assert_eq!(kinds["llm:chat/model.gguf"], ModelKind::Llm);
+    assert_eq!(kinds["llm:boundary/model-spark.gguf"], ModelKind::Llm);
+}

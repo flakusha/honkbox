@@ -97,6 +97,45 @@ binding at `bindings.rs:209-213`).
   (`[D] .tmp/research/honkbox-loop-lore-media-parity-2026-12-06.md:101-103`;
   DTO at `crates/api-types/src/api/chat_embeddings.rs:7-21`).
 
+### `embedding` (the model kind) vs `POST /v1/embeddings` (the route)
+
+The word "embedding" names two unrelated things; operators and consumers
+should keep them apart.
+
+- Registry/API model kind `embedding` (`ModelKind::Embedding`, serialized
+  lowercase in the `kind` field of `GET /v1/models` entries) is a
+  Stable-Diffusion **textual-inversion** asset: comfy `embeddings`-category
+  files the image pipeline uses as prompt-conditioning inputs. It is not a
+  vector-embedding model; the SD runtime, not `/v1/embeddings`, is what
+  consumes it (classification in
+  `crates/registry/src/lib.rs:190-191,429-448`; DTO comment
+  `crates/api-types/src/api/models.rs:18-19`).
+- `POST /v1/embeddings` is the OpenAI-style vector endpoint. Its gate is
+  the resolved catalog entry's `capabilities.embeddings = true` — a known
+  entry without that flag is a 400 `not_embeddings_capable` and is never
+  loaded (`crates/server/src/routes/embeddings.rs:56-68`). For vectors,
+  point an `[[models.entry]]` at an embedding **GGUF** (the 400 message
+  says the same); a textual-inversion file is a prompt-conditioning asset
+  for SD workflows, not an input to this route. Obvious embedding GGUFs —
+  a known embedding `general.architecture` in the header, or a
+  conservative file-name token when no arch is declared (GGUF files only —
+  the token fallback never applies to non-GGUF weights such as
+  `.safetensors`) — are advertised
+  `capabilities.embeddings = true` with `chat`/`completion` off
+  automatically (kind stays `llm`; detection in
+  `honkbox_registry::is_llm_embedding_candidate`). An explicit
+  `capabilities.embeddings` override in `[[models.entry]]` is only needed
+  to opt out or for models the detector does not recognize. Opting out
+  with `capabilities.embeddings = false` only removes the embedding flag —
+  `chat` stays off (a bert-family encoder cannot serve chat), so serving
+  such an entry as a chat model additionally needs the companion
+  `capabilities.chat = true` override.
+
+Operator rule of thumb: `kind: "embedding"` in `/v1/models` → leave it to
+the image side; an `llm` entry on an obvious embedding GGUF → already
+embeddings-capable, chat off; anything else → declare a separate entry on
+an embedding GGUF with `capabilities.embeddings = true`.
+
 ### `POST /v1/rerank`
 
 - Both wire shapes are accepted: TEI `texts[]` and Jina `documents[]`
