@@ -14,6 +14,9 @@ fn geometry() -> Qwen35Geometry {
         theta: 10_000.0,
         eps: 1e-5,
         gdn_kernel: 3,
+        gdn_key_heads: 0,
+        gdn_value_heads: 0,
+        gdn_head_dim: 0,
         ffn_width: 32,
         max_tokens: 8,
     }
@@ -100,6 +103,9 @@ fn qwen35_gdn_decode_matches_prefill_at_context_boundaries() {
             theta: 10_000.0,
             eps: 1e-5,
             gdn_kernel: 4,
+            gdn_key_heads: 0,
+            gdn_value_heads: 0,
+            gdn_head_dim: 0,
             ffn_width: 8,
             max_tokens: 65,
         };
@@ -166,6 +172,9 @@ fn qwen35_gdn_decode_masked_rows_match_prefill() {
         theta: 10_000.0,
         eps: 1e-5,
         gdn_kernel: 3,
+        gdn_key_heads: 0,
+        gdn_value_heads: 0,
+        gdn_head_dim: 0,
         ffn_width: 8,
         max_tokens: 4,
     };
@@ -1106,6 +1115,9 @@ fn qwen35_gdn_grouped_value_heads_match_prefill() {
         theta: 10_000.0,
         eps: 1e-5,
         gdn_kernel: 4,
+        gdn_key_heads: 0,
+        gdn_value_heads: 0,
+        gdn_head_dim: 0,
         ffn_width: 8,
         max_tokens: 4,
     };

@@ -31,8 +31,8 @@
 use crate::checkpoint::{GgufMap, GgufTensor, GgufValue, decode_gguf_tensor};
 use crate::dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES};
 use crate::llm::qwen35::{
-    ProjectionWeight, Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights, Qwen35Geometry,
-    Qwen35LayerWeights,
+    GdnDims, ProjectionWeight, Qwen35AttentionWeights, Qwen35DenseWeights, Qwen35GdnWeights,
+    Qwen35Geometry, Qwen35LayerWeights, gdn_channels,
 };
 use crate::tokenizer::{
     BpeAsset, PreTokenizer, SpecialTokenMeta, TokenType, Tokenizer, TokenizerMetadata, UnigramAsset,
@@ -424,13 +424,30 @@ fn gdn_gate(
     map: &GgufMap,
     index: usize,
     hidden: usize,
+    value_width: usize,
     stats: &mut Qwen35LoadStats,
 ) -> Result<ProjectionWeight, LlmError> {
     if map.get(&format!("blk.{index}.ssm_gate.weight")).is_some() {
-        return layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden, stats);
+        return layer_matrix(
+            path,
+            map,
+            index,
+            "ssm_gate.weight",
+            hidden,
+            value_width,
+            stats,
+        );
     }
     if map.get(&format!("blk.{index}.attn_gate.weight")).is_some() {
-        return layer_matrix(path, map, index, "attn_gate.weight", hidden, hidden, stats);
+        return layer_matrix(
+            path,
+            map,
+            index,
+            "attn_gate.weight",
+            hidden,
+            value_width,
+            stats,
+        );
     }
     Err(load_error(
         path,
@@ -455,7 +472,13 @@ fn gdn_qkv(
     stats: &mut Qwen35LoadStats,
 ) -> Result<ProjectionWeight, LlmError> {
     let hidden = geometry.hidden;
-    let channels = 3 * hidden;
+    let dims = GdnDims::from_geometry(geometry);
+    dims.validate().map_err(|error| load_error(path, error))?;
+    let key_width = dims.key_width().map_err(|error| load_error(path, error))?;
+    let value_width = dims
+        .value_width()
+        .map_err(|error| load_error(path, error))?;
+    let channels = gdn_channels(&dims).map_err(|error| load_error(path, error))?;
     if map.get(&format!("blk.{index}.ssm_qkv.weight")).is_some() {
         return layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels, stats);
     }
@@ -463,6 +486,7 @@ fn gdn_qkv(
         return layer_matrix(path, map, index, "attn_qkv.weight", hidden, channels, stats);
     }
     let parts = ["ssm_q.weight", "ssm_k.weight", "ssm_v.weight"];
+    let widths = [key_width, key_width, value_width];
     let names: Vec<String> = parts
         .iter()
         .map(|role| format!("blk.{index}.{role}"))
@@ -476,9 +500,9 @@ fn gdn_qkv(
         ));
     }
     let mut packable = 0usize;
-    for name in &names {
+    for (name, width) in names.iter().zip(widths) {
         let entry = tensor(path, map, name)?;
-        expect_shape(path, entry, &[hidden, hidden])?;
+        expect_shape(path, entry, &[hidden, width])?;
         if entry.dtype == 8 {
             match q8_0_packed_shape(hidden) {
                 Ok(()) => packable += 1,
@@ -490,8 +514,8 @@ fn gdn_qkv(
     }
     if packable == parts.len() {
         let mut bytes = Vec::new();
-        for name in &names {
-            match read_packed_q8_0(path, map, name, hidden, hidden)? {
+        for (name, width) in names.iter().zip(widths) {
+            match read_packed_q8_0(path, map, name, hidden, width)? {
                 ProjectionWeight::Q8_0 { bytes: part, .. } => bytes.extend_from_slice(&part),
                 ProjectionWeight::F32(_) => {
                     return Err(load_error(path, "ssm_qkv q8_0 read returned f32"));
@@ -504,16 +528,48 @@ fn gdn_qkv(
             cols: channels,
         });
     }
+    let offsets = [0, key_width, 2 * key_width];
     let mut fused = vec![0.0; hidden * channels];
-    for (part_index, name) in names.iter().enumerate() {
-        let file = values(path, map, name, &[hidden, hidden])?;
-        for row in 0..hidden {
+    for ((part_index, name), width) in names.iter().enumerate().zip(widths) {
+        let file = values(path, map, name, &[hidden, width])?;
+        for row in 0..width {
             for column in 0..hidden {
-                fused[column * channels + part_index * hidden + row] = file[row * hidden + column];
+                fused[column * channels + offsets[part_index] + row] = file[row * hidden + column];
             }
         }
     }
     Ok(ProjectionWeight::F32(fused))
+}
+
+/// One per-value-head step projection (`ssm_beta`/`ssm_alpha`): output
+/// width is read from the tensor and must divide across value heads
+/// (real checkpoints: one step per value head; synthetic bundles: a
+/// whole hidden row per head, averaged by the decode span logic).
+fn gdn_step(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    role: &str,
+    hidden: usize,
+    value_heads: usize,
+    stats: &mut Qwen35LoadStats,
+) -> Result<ProjectionWeight, LlmError> {
+    let name = format!("blk.{index}.{role}");
+    let entry = tensor(path, map, &name)?;
+    if entry.shape.len() != 2
+        || entry.shape[0] != hidden
+        || entry.shape[1] == 0
+        || !entry.shape[1].is_multiple_of(value_heads)
+    {
+        return Err(load_error(
+            path,
+            format!(
+                "tensor '{name}' has shape {:?}, expected [{hidden}, multiple of {value_heads}]",
+                entry.shape
+            ),
+        ));
+    }
+    matrix(path, map, &name, hidden, entry.shape[1], stats)
 }
 
 fn gdn_layer(
@@ -524,7 +580,12 @@ fn gdn_layer(
     stats: &mut Qwen35LoadStats,
 ) -> Result<Qwen35GdnWeights, LlmError> {
     let hidden = geometry.hidden;
-    let channels = 3 * hidden;
+    let dims = GdnDims::from_geometry(geometry);
+    dims.validate().map_err(|error| load_error(path, error))?;
+    let value_width = dims
+        .value_width()
+        .map_err(|error| load_error(path, error))?;
+    let channels = gdn_channels(&dims).map_err(|error| load_error(path, error))?;
     let conv_bias = match map.get(&format!("blk.{index}.ssm_conv1d.bias")) {
         Some(_) => values(
             path,
@@ -533,6 +594,15 @@ fn gdn_layer(
             &[channels],
         )?,
         None => vec![0.0; channels],
+    };
+    let norm = match map.get(&format!("blk.{index}.ssm_norm.weight")) {
+        Some(_) => values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_norm.weight"),
+            &[dims.value_head_dim],
+        )?,
+        None => Vec::new(),
     };
     Ok(Qwen35GdnWeights {
         qkv: gdn_qkv(path, map, index, geometry, stats)?,
@@ -543,19 +613,138 @@ fn gdn_layer(
             &[geometry.gdn_kernel, channels],
         )?,
         conv_bias,
-        gate: gdn_gate(path, map, index, hidden, stats)?,
-        beta: layer_matrix(path, map, index, "ssm_beta.weight", hidden, hidden, stats)?,
-        alpha: layer_matrix(path, map, index, "ssm_alpha.weight", hidden, hidden, stats)?,
-        a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
+        gate: gdn_gate(path, map, index, hidden, value_width, stats)?,
+        beta: gdn_step(
+            path,
+            map,
+            index,
+            "ssm_beta.weight",
+            hidden,
+            dims.value_heads,
+            stats,
+        )?,
+        alpha: gdn_step(
+            path,
+            map,
+            index,
+            "ssm_alpha.weight",
+            hidden,
+            dims.value_heads,
+            stats,
+        )?,
+        a: values(
+            path,
+            map,
+            &format!("blk.{index}.ssm_a"),
+            &[dims.value_heads],
+        )?,
         dt: values(
             path,
             map,
             &format!("blk.{index}.ssm_dt.bias"),
-            &[geometry.heads],
+            &[dims.value_heads],
         )?,
-        out: layer_matrix(path, map, index, "ssm_out.weight", hidden, hidden, stats)?,
-        norm: Vec::new(),
+        out: layer_matrix(
+            path,
+            map,
+            index,
+            "ssm_out.weight",
+            value_width,
+            hidden,
+            stats,
+        )?,
+        norm,
     })
+}
+
+/// Split llama.cpp attention tensors fused into the reference roles:
+/// `attn_q` carries query and gate interleaved per head (rows
+/// `[q_h, gate_h]`), `attn_k`/`attn_v` follow as kv blocks.
+fn split_attention(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen35Geometry,
+    stats: &mut Qwen35LoadStats,
+) -> Result<(ProjectionWeight, ProjectionWeight), LlmError> {
+    let hidden = geometry.hidden;
+    let (heads, head_dim) = (geometry.heads, geometry.head_dim);
+    let q_width = geometry.q_width();
+    let kv_dim = geometry.kv_width();
+    let proj_width = q_width + 2 * kv_dim;
+    let q_name = format!("blk.{index}.attn_q.weight");
+    let k_name = format!("blk.{index}.attn_k.weight");
+    let v_name = format!("blk.{index}.attn_v.weight");
+    for (name, width) in [(&q_name, 2 * q_width), (&k_name, kv_dim), (&v_name, kv_dim)] {
+        let entry = tensor(path, map, name)?;
+        expect_shape(path, entry, &[hidden, width])?;
+    }
+    let packable = q8_0_packed_shape(hidden).is_ok();
+    if !packable {
+        for name in [&q_name, &k_name, &v_name] {
+            if map.get(name).is_some_and(|entry| entry.dtype == 8) {
+                stats.q8_0_projection_fallbacks += 1;
+            }
+        }
+    }
+    let all_q8 = [&q_name, &k_name, &v_name]
+        .iter()
+        .all(|name| map.get(name).is_some_and(|entry| entry.dtype == 8));
+    if packable && all_q8 {
+        let row_bytes = hidden / Q8_0_BLOCK_VALUES * Q8_0_BLOCK_BYTES;
+        let chunk = head_dim * row_bytes;
+        let packed = |name: &str, width: usize| -> Result<Vec<u8>, LlmError> {
+            match read_packed_q8_0(path, map, name, hidden, width)? {
+                ProjectionWeight::Q8_0 { bytes, .. } => Ok(bytes),
+                ProjectionWeight::F32(_) => {
+                    Err(load_error(path, "attn_qkv q8_0 read returned f32"))
+                }
+            }
+        };
+        let q_bytes = packed(&q_name, 2 * q_width)?;
+        let mut qkv_bytes = Vec::new();
+        let mut gate_bytes = Vec::new();
+        for head in 0..heads {
+            let q_start = head * 2 * chunk;
+            qkv_bytes.extend_from_slice(&q_bytes[q_start..q_start + chunk]);
+            gate_bytes.extend_from_slice(&q_bytes[q_start + chunk..q_start + 2 * chunk]);
+        }
+        qkv_bytes.extend_from_slice(&packed(&k_name, kv_dim)?);
+        qkv_bytes.extend_from_slice(&packed(&v_name, kv_dim)?);
+        return Ok((
+            ProjectionWeight::Q8_0 {
+                bytes: qkv_bytes,
+                inner: hidden,
+                cols: proj_width,
+            },
+            ProjectionWeight::Q8_0 {
+                bytes: gate_bytes,
+                inner: hidden,
+                cols: q_width,
+            },
+        ));
+    }
+    let q_file = values(path, map, &q_name, &[hidden, 2 * q_width])?;
+    let k_file = values(path, map, &k_name, &[hidden, kv_dim])?;
+    let v_file = values(path, map, &v_name, &[hidden, kv_dim])?;
+    let mut qkv = vec![0.0; hidden * proj_width];
+    let mut gate = vec![0.0; hidden * q_width];
+    for column in 0..hidden {
+        for head in 0..heads {
+            for offset in 0..head_dim {
+                let out = head * head_dim + offset;
+                qkv[column * proj_width + out] =
+                    q_file[(head * 2 * head_dim + offset) * hidden + column];
+                gate[column * q_width + out] =
+                    q_file[((head * 2 + 1) * head_dim + offset) * hidden + column];
+            }
+        }
+        for row in 0..kv_dim {
+            qkv[column * proj_width + q_width + row] = k_file[row * hidden + column];
+            qkv[column * proj_width + q_width + kv_dim + row] = v_file[row * hidden + column];
+        }
+    }
+    Ok((ProjectionWeight::F32(qkv), ProjectionWeight::F32(gate)))
 }
 
 fn attention_layer(
@@ -566,7 +755,9 @@ fn attention_layer(
     stats: &mut Qwen35LoadStats,
 ) -> Result<Qwen35AttentionWeights, LlmError> {
     let hidden = geometry.hidden;
-    let kv_dim = geometry.kv_heads * geometry.head_dim;
+    let q_width = geometry.q_width();
+    let kv_dim = geometry.kv_width();
+    let proj_width = q_width + 2 * kv_dim;
     let norm = |role: &str| {
         values(
             path,
@@ -575,20 +766,44 @@ fn attention_layer(
             &[geometry.head_dim],
         )
     };
-    Ok(Qwen35AttentionWeights {
-        qkv: layer_matrix(
+    let out = if map
+        .get(&format!("blk.{index}.attn_output.weight"))
+        .is_some()
+    {
+        layer_matrix(
             path,
             map,
             index,
-            "attn_qkv.weight",
+            "attn_output.weight",
+            q_width,
             hidden,
-            hidden + 2 * kv_dim,
             stats,
-        )?,
-        gate: layer_matrix(path, map, index, "attn_gate.weight", hidden, hidden, stats)?,
+        )?
+    } else {
+        layer_matrix(path, map, index, "attn_out.weight", q_width, hidden, stats)?
+    };
+    let (qkv, gate) = if map.get(&format!("blk.{index}.attn_qkv.weight")).is_some() {
+        (
+            layer_matrix(
+                path,
+                map,
+                index,
+                "attn_qkv.weight",
+                hidden,
+                proj_width,
+                stats,
+            )?,
+            layer_matrix(path, map, index, "attn_gate.weight", hidden, q_width, stats)?,
+        )
+    } else {
+        split_attention(path, map, index, geometry, stats)?
+    };
+    Ok(Qwen35AttentionWeights {
+        qkv,
+        gate,
         q_norm: norm("attn_q_norm.weight")?,
         k_norm: norm("attn_k_norm.weight")?,
-        out: layer_matrix(path, map, index, "attn_out.weight", hidden, hidden, stats)?,
+        out,
     })
 }
 
@@ -721,6 +936,9 @@ pub fn load_with_budget(
         theta: float(&map, path, "rope.freq_base")?,
         eps: float(&map, path, "attention.layer_norm_rms_epsilon")?,
         gdn_kernel: uint(&map, path, "ssm.conv_kernel")?,
+        gdn_key_heads: optional_uint(&map, path, "ssm.group_count")?.unwrap_or(0),
+        gdn_value_heads: optional_uint(&map, path, "ssm.time_step_rank")?.unwrap_or(0),
+        gdn_head_dim: optional_uint(&map, path, "ssm.state_size")?.unwrap_or(0),
         ffn_width: uint(&map, path, "feed_forward_length")?,
         max_tokens: uint(&map, path, "context_length")?.min(MAX_CONTEXT_TOKENS),
     };
@@ -866,6 +1084,9 @@ mod budget_tests {
                 theta: 10_000.0,
                 eps: 1.0e-6,
                 gdn_kernel: 4,
+                gdn_key_heads: 0,
+                gdn_value_heads: 0,
+                gdn_head_dim: 0,
                 ffn_width: 4,
                 max_tokens: 8,
             },
@@ -1132,5 +1353,188 @@ mod budget_tests {
             }
             other => panic!("expected named load error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn gdn_layer_loads_real_shape_llama_tensors() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, kv_str, tensor, write_gguf};
+        use crate::llm::qwen35::{DecoderOps, gdn_prefill_device_dims, validate_gdn_weights};
+
+        fn pattern(len: usize) -> Vec<u8> {
+            (0..len)
+                .map(|index| f32::from((index % 7) as u8) * 0.01)
+                .flat_map(f32::to_le_bytes)
+                .collect()
+        }
+        // Real proportions, shrunk: key heads 2x2, value heads 4x2,
+        // channels 16, gate/beta/alpha/out per llama.cpp qwen35 shapes.
+        let geometry = Qwen35Geometry {
+            hidden: 6,
+            heads: 2,
+            kv_heads: 1,
+            head_dim: 3,
+            rotary_dim: 2,
+            theta: 10_000.0,
+            eps: 1e-5,
+            gdn_kernel: 3,
+            gdn_key_heads: 2,
+            gdn_value_heads: 4,
+            gdn_head_dim: 2,
+            ffn_width: 8,
+            max_tokens: 8,
+        };
+        let scratch = Scratch::new("gdn-real-shape");
+        write_gguf(
+            &scratch.path,
+            &[kv_str("general.architecture", ARCHITECTURE)],
+            &[
+                tensor("blk.0.attn_qkv.weight", &[6, 16], 0, pattern(6 * 16)),
+                tensor("blk.0.ssm_conv1d.weight", &[3, 16], 0, pattern(3 * 16)),
+                tensor("blk.0.attn_gate.weight", &[6, 8], 0, pattern(6 * 8)),
+                tensor("blk.0.ssm_beta.weight", &[6, 4], 0, pattern(6 * 4)),
+                tensor("blk.0.ssm_alpha.weight", &[6, 4], 0, pattern(6 * 4)),
+                tensor("blk.0.ssm_a", &[4], 0, pattern(4)),
+                tensor("blk.0.ssm_dt.bias", &[4], 0, pattern(4)),
+                tensor("blk.0.ssm_norm.weight", &[2], 0, pattern(2)),
+                tensor("blk.0.ssm_out.weight", &[8, 6], 0, pattern(8 * 6)),
+            ],
+        );
+        let map = GgufMap::read(&scratch.path).expect("gguf map");
+        let mut stats = Qwen35LoadStats::default();
+        let weights =
+            gdn_layer(&scratch.path, &map, 0, &geometry, &mut stats).expect("real-shape loads");
+        assert_eq!(weights.norm.len(), 2);
+        let dims = GdnDims::from_geometry(&geometry);
+        validate_gdn_weights(&geometry, &dims, &weights).expect("weights validate");
+        let x: Vec<f32> = (0..12).map(|index| f32::from(index as u8) * 0.01).collect();
+        let (out, _state) = gdn_prefill_device_dims(
+            &x,
+            &[true, true],
+            &geometry,
+            &weights,
+            dims,
+            &DecoderOps::cpu(),
+        )
+        .expect("prefill runs");
+        assert_eq!(out.len(), 12);
+        assert!(out.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn attention_layer_split_tensors_match_fused() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, kv_str, tensor, write_gguf};
+
+        fn f32s(values: &[f32]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(values.len() * 4);
+            for value in values {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            out
+        }
+        fn f32_weight(weight: &ProjectionWeight) -> Vec<f32> {
+            match weight {
+                ProjectionWeight::F32(values) => values.clone(),
+                ProjectionWeight::Q8_0 { .. } => panic!("expected f32 weight"),
+            }
+        }
+        let geometry = Qwen35Geometry {
+            hidden: 4,
+            heads: 2,
+            kv_heads: 1,
+            head_dim: 2,
+            rotary_dim: 2,
+            theta: 10_000.0,
+            eps: 1e-5,
+            gdn_kernel: 3,
+            gdn_key_heads: 0,
+            gdn_value_heads: 0,
+            gdn_head_dim: 0,
+            ffn_width: 8,
+            max_tokens: 8,
+        };
+        let fused_qkv: Vec<f32> = (1..=32u8).map(f32::from).collect();
+        let gate: Vec<f32> = (101..=116u8).map(f32::from).collect();
+        let out_values: Vec<f32> = (201..=216u8).map(f32::from).collect();
+        let norms = || {
+            vec![
+                tensor("blk.0.attn_q_norm.weight", &[2], 0, f32s(&[1.0, 1.0])),
+                tensor("blk.0.attn_k_norm.weight", &[2], 0, f32s(&[1.0, 1.0])),
+            ]
+        };
+        let write = |scratch: &Scratch, tensors: Vec<crate::checkpoint::fixture::Tensor>| {
+            write_gguf(
+                &scratch.path,
+                &[kv_str("general.architecture", ARCHITECTURE)],
+                &tensors,
+            );
+        };
+        let load_attention = |path: &Path| {
+            let map = GgufMap::read(path).expect("gguf map");
+            let mut stats = Qwen35LoadStats::default();
+            attention_layer(path, &map, 0, &geometry, &mut stats).expect("attention loads")
+        };
+
+        let fused = Scratch::new("attn-fused");
+        let mut tensors = norms();
+        tensors.push(tensor(
+            "blk.0.attn_qkv.weight",
+            &[4, 8],
+            0,
+            f32s(&fused_qkv),
+        ));
+        tensors.push(tensor("blk.0.attn_gate.weight", &[4, 4], 0, f32s(&gate)));
+        tensors.push(tensor(
+            "blk.0.attn_out.weight",
+            &[4, 4],
+            0,
+            f32s(&out_values),
+        ));
+        write(&fused, tensors);
+        let fused_weights = load_attention(&fused.path);
+
+        let split_q: Vec<f32> = [
+            &fused_qkv[0..8],
+            &gate[0..8],
+            &fused_qkv[8..16],
+            &gate[8..16],
+        ]
+        .concat();
+        let split = Scratch::new("attn-split");
+        let mut tensors = norms();
+        tensors.push(tensor("blk.0.attn_q.weight", &[4, 8], 0, f32s(&split_q)));
+        tensors.push(tensor(
+            "blk.0.attn_k.weight",
+            &[4, 2],
+            0,
+            f32s(&fused_qkv[16..24]),
+        ));
+        tensors.push(tensor(
+            "blk.0.attn_v.weight",
+            &[4, 2],
+            0,
+            f32s(&fused_qkv[24..32]),
+        ));
+        tensors.push(tensor(
+            "blk.0.attn_output.weight",
+            &[4, 4],
+            0,
+            f32s(&out_values),
+        ));
+        write(&split, tensors);
+        let split_weights = load_attention(&split.path);
+        assert_eq!(
+            f32_weight(&split_weights.qkv),
+            f32_weight(&fused_weights.qkv)
+        );
+        assert_eq!(
+            f32_weight(&split_weights.gate),
+            f32_weight(&fused_weights.gate)
+        );
+        assert_eq!(
+            f32_weight(&split_weights.out),
+            f32_weight(&fused_weights.out)
+        );
     }
 }

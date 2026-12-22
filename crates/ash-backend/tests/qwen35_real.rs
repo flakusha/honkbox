@@ -42,6 +42,9 @@ impl From<Geometry> for Qwen35Geometry {
             theta: value.theta,
             eps: value.eps,
             gdn_kernel: value.gdn_kernel,
+            gdn_key_heads: 0,
+            gdn_value_heads: 0,
+            gdn_head_dim: 0,
             ffn_width: value.ffn_width,
             max_tokens: value.max_tokens,
         }

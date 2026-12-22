@@ -70,7 +70,7 @@ struct Runtime {
 /// The loaded dense reference behind [`Runtime`].
 #[derive(Debug)]
 enum RuntimeModel {
-    Qwen35(Qwen35Model),
+    Qwen35(Box<Qwen35Model>),
     Qwen4(Box<Qwen4Model>),
 }
 
@@ -862,7 +862,7 @@ impl AshLlmPipeline {
         let (model, tokenizer) = match architecture.as_str() {
             loader::ARCHITECTURE => {
                 let (model, tokenizer) = loader::load(path)?;
-                (RuntimeModel::Qwen35(model), tokenizer)
+                (RuntimeModel::Qwen35(Box::new(model)), tokenizer)
             }
             qwen4::ARCHITECTURE => {
                 let model = qwen4::loader::load(path)?;

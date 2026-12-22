@@ -320,6 +320,9 @@ impl Qwen4Geometry {
             theta: self.theta,
             eps: self.eps,
             gdn_kernel: self.gdn_kernel,
+            gdn_key_heads: 0,
+            gdn_value_heads: 0,
+            gdn_head_dim: 0,
             ffn_width: self.ffn_width,
             max_tokens: self.max_tokens,
         }

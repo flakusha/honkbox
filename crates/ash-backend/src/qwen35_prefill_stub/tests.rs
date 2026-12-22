@@ -18,6 +18,9 @@ fn geometry() -> Qwen35Geometry {
         theta: 10_000.0,
         eps: 1e-5,
         gdn_kernel: 2,
+        gdn_key_heads: 0,
+        gdn_value_heads: 0,
+        gdn_head_dim: 0,
         ffn_width: 8,
         max_tokens: 4,
     }

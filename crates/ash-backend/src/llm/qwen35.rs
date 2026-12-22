@@ -318,22 +318,26 @@ impl ResidentWeights {
         weights: &Qwen35DenseWeights,
     ) -> Result<Self, VkError> {
         let hidden = geometry.hidden;
-        let channels = area(hidden, 3, "projection")?;
+        let dims = GdnDims::from_geometry(geometry);
+        let channels = gdn_channels(&dims)?;
+        let value_width = dims.value_width()?;
         let attention_width = attention_proj_width(geometry)?;
+        let q_width = geometry.q_width();
         let width = area(geometry.ffn_width, 2, "gate_up")?;
         let ffn = geometry.ffn_width;
         let mut prepared = Self::new(device);
         for layer in &weights.layers {
             if let Some(gdn) = &layer.gdn {
+                let step_width = gdn.alpha.len() / hidden;
                 prepared.insert(&gdn.qkv, hidden, channels)?;
-                prepared.insert(&gdn.gate, hidden, hidden)?;
-                prepared.insert(&gdn.beta, hidden, hidden)?;
-                prepared.insert(&gdn.alpha, hidden, hidden)?;
-                prepared.insert(&gdn.out, hidden, hidden)?;
+                prepared.insert(&gdn.gate, hidden, value_width)?;
+                prepared.insert(&gdn.beta, hidden, step_width)?;
+                prepared.insert(&gdn.alpha, hidden, step_width)?;
+                prepared.insert(&gdn.out, value_width, hidden)?;
             } else if let Some(attention) = &layer.attention {
                 prepared.insert(&attention.qkv, hidden, attention_width)?;
-                prepared.insert(&attention.gate, hidden, hidden)?;
-                prepared.insert(&attention.out, hidden, hidden)?;
+                prepared.insert(&attention.gate, hidden, q_width)?;
+                prepared.insert(&attention.out, q_width, hidden)?;
             }
             prepared.insert(&layer.gate_up, hidden, width)?;
             prepared.insert(&layer.down, ffn, hidden)?;
@@ -601,6 +605,13 @@ pub struct Qwen35Geometry {
     pub eps: f32,
     /// Depthwise causal convolution kernel for GDN projections.
     pub gdn_kernel: usize,
+    /// GDN key/query head count (`<arch>.ssm.group_count`); zero with the
+    /// other two `gdn_*` fields selects the uniform skeleton layout.
+    pub gdn_key_heads: usize,
+    /// GDN value head count (`<arch>.ssm.time_step_rank`); see `gdn_key_heads`.
+    pub gdn_value_heads: usize,
+    /// Width of one GDN head (`<arch>.ssm.state_size`); see `gdn_key_heads`.
+    pub gdn_head_dim: usize,
     /// Width of the SwiGLU intermediate in every dense block.
     pub ffn_width: usize,
     /// Largest prefill length admitted by this reference.
@@ -637,6 +648,17 @@ impl Qwen35Geometry {
                 return Err(invalid(name, "must be non-zero"));
             }
         }
+        let gdn_set = [
+            self.gdn_key_heads > 0,
+            self.gdn_value_heads > 0,
+            self.gdn_head_dim > 0,
+        ];
+        if gdn_set.iter().any(|set| *set) && !gdn_set.iter().all(|set| *set) {
+            return Err(invalid(
+                "gdn_dims",
+                "must set all of gdn_key_heads/gdn_value_heads/gdn_head_dim or none",
+            ));
+        }
         if !self.heads.is_multiple_of(self.kv_heads) {
             return Err(invalid("kv_heads", "must divide heads"));
         }
@@ -656,23 +678,26 @@ impl Qwen35Geometry {
 /// Caller-owned projections for one Gated DeltaNet layer.
 #[derive(Debug, Clone)]
 pub struct Qwen35GdnWeights {
-    /// `[D, 3D]` joint query/key/value projection.
+    /// `[hidden, channels]` joint query/key/value projection, where
+    /// `channels = 2 * key_width + value_width` for the layer's [`GdnDims`].
     pub qkv: ProjectionWeight,
-    /// `[3D, kernel]` depthwise causal convolution.
+    /// `[channels, kernel]` depthwise causal convolution.
     pub conv: Vec<f32>,
-    /// `[3D]` convolution bias (zeros when the checkpoint has none).
+    /// `[channels]` convolution bias (zeros when the checkpoint has none).
     pub conv_bias: Vec<f32>,
-    /// `[D, D]` output gate projection; SiLU is applied per element.
+    /// `[hidden, value_width]` output gate projection; SiLU per element.
     pub gate: ProjectionWeight,
-    /// `[D, D]` beta projection; sigmoid is applied per head mean.
+    /// `[hidden, step_width]` beta projection (step width a whole number
+    /// of value-head spans); sigmoid is applied per head mean.
     pub beta: ProjectionWeight,
-    /// `[D, D]` decay projection; softplus of its head mean plus `dt` is scaled by `a`.
+    /// `[hidden, step_width]` decay projection; softplus of its head mean
+    /// plus `dt` is scaled by `a`.
     pub alpha: ProjectionWeight,
-    /// `[heads]` per-head decay scale `-exp(A_log)` (`ssm_a`).
+    /// `[value_heads]` per-head decay scale `-exp(A_log)` (`ssm_a`).
     pub a: Vec<f32>,
-    /// `[heads]` per-head time-step bias (`ssm_dt.bias`).
+    /// `[value_heads]` per-head time-step bias (`ssm_dt.bias`).
     pub dt: Vec<f32>,
-    /// `[D, D]` output projection over gated recurrent reads.
+    /// `[value_width, hidden]` output projection over gated recurrent reads.
     pub out: ProjectionWeight,
     /// `[value_head_dim]` read-out RMSNorm gain (empty: no norm).
     pub norm: Vec<f32>,
@@ -999,9 +1024,19 @@ pub struct GdnDims {
 }
 
 impl GdnDims {
-    /// Uniform skeleton layout: one head count and width from the geometry.
+    /// GDN layout from the geometry: explicit `gdn_*` fields (real
+    /// checkpoints, where key/value heads differ from attention heads)
+    /// or the uniform skeleton layout from attention heads/width.
     #[must_use]
     pub fn from_geometry(geometry: &Qwen35Geometry) -> Self {
+        if geometry.gdn_key_heads > 0 && geometry.gdn_value_heads > 0 && geometry.gdn_head_dim > 0 {
+            return Self {
+                key_heads: geometry.gdn_key_heads,
+                value_heads: geometry.gdn_value_heads,
+                key_head_dim: geometry.gdn_head_dim,
+                value_head_dim: geometry.gdn_head_dim,
+            };
+        }
         Self {
             key_heads: geometry.heads,
             value_heads: geometry.heads,

@@ -377,6 +377,9 @@ fn qwen4_real_gdn_recurrence_matches_decode() {
         theta: 10_000.0,
         eps: float(&map, path, "attention.layer_norm_rms_epsilon").expect("eps"),
         gdn_kernel: uint(&map, path, "ssm.conv_kernel").expect("kernel"),
+        gdn_key_heads: 0,
+        gdn_value_heads: 0,
+        gdn_head_dim: 0,
         ffn_width: 1,
         max_tokens: 65,
     };
