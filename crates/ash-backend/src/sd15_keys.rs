@@ -42,13 +42,18 @@ pub const CROSS_ATTN_OUT: &str =
 /// Bias of the middle-block self-attention query projection.
 pub const SELF_ATTN_Q_BIAS: &str =
     "model.diffusion_model.middle_block.1.transformer_blocks.0.attn1.to_q.bias";
-/// Bias of the middle-block cross-attention query projection.
+/// Bias of the middle-block cross-attention query projection. Real
+/// single-file SD 1.5 checkpoints do not store `attn2.to_q`/`to_k`/`to_v`
+/// biases (all 16 attention blocks are bias-less there); see
+/// [`load_optional_bias`].
 pub const CROSS_ATTN_Q_BIAS: &str =
     "model.diffusion_model.middle_block.1.transformer_blocks.0.attn2.to_q.bias";
-/// Bias of the middle-block cross-attention key projection.
+/// Bias of the middle-block cross-attention key projection (absent in real
+/// SD 1.5 checkpoints; see [`CROSS_ATTN_Q_BIAS`]).
 pub const CROSS_ATTN_K_BIAS: &str =
     "model.diffusion_model.middle_block.1.transformer_blocks.0.attn2.to_k.bias";
-/// Bias of the middle-block cross-attention value projection.
+/// Bias of the middle-block cross-attention value projection (absent in
+/// real SD 1.5 checkpoints; see [`CROSS_ATTN_Q_BIAS`]).
 pub const CROSS_ATTN_V_BIAS: &str =
     "model.diffusion_model.middle_block.1.transformer_blocks.0.attn2.to_v.bias";
 /// Bias of the middle-block cross-attention output projection.
@@ -60,6 +65,8 @@ pub const VAE_DECODER_IN: &str = "first_stage_model.decoder.conv_in.weight";
 pub const VAE_DECODER_OUT: &str = "first_stage_model.decoder.conv_out.weight";
 
 /// Every key this partial map requires before inference can be attempted.
+/// The `attn2.to_q`/`to_k`/`to_v` biases are deliberately absent: real
+/// SD 1.5 checkpoints are bias-less there ([`load_optional_bias`]).
 pub const REQUIRED: &[&str] = &[
     UNET_INPUT_WEIGHT,
     UNET_INPUT_BIAS,
@@ -69,11 +76,8 @@ pub const REQUIRED: &[&str] = &[
     TIME_EMBED_2_BIAS,
     SELF_ATTN_Q,
     CROSS_ATTN_Q,
-    CROSS_ATTN_Q_BIAS,
     CROSS_ATTN_K,
-    CROSS_ATTN_K_BIAS,
     CROSS_ATTN_V,
-    CROSS_ATTN_V_BIAS,
     CROSS_ATTN_OUT,
     VAE_DECODER_IN,
     VAE_DECODER_OUT,
@@ -128,8 +132,38 @@ pub fn load_fused_kv(
     Ok(key)
 }
 
-/// SD 1.5 stores `to_k`/`to_v` biases separately; stack them K then V to match
-/// [`load_fused_kv`] and [`crate::cross_attention::FusedQkv`].
+/// Load a bias tensor that real SD 1.5 attention projections do not store:
+/// checkpoint-wide, `attn1`/`attn2` `to_q`/`to_k`/`to_v` have weights only
+/// (16/16 blocks each in a DreamShaper8_LCM header dump); only `to_out.0`
+/// carries a bias, and it stays required via [`load_tensor`]. Absent ->
+/// zeros of the declared shape; present -> shape-checked load, so a
+/// checkpoint that does store the bias keeps its exact values.
+pub fn load_optional_bias(
+    map: &CheckpointMap,
+    path: &Path,
+    name: &str,
+    shape: &[usize],
+) -> io::Result<Vec<f32>> {
+    if map.get(name).is_none() {
+        let len = shape
+            .iter()
+            .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("optional bias shape overflow: {name}"),
+                )
+            })?;
+        return Ok(vec![0.0; len]);
+    }
+    load_tensor(map, path, name, shape)
+}
+
+/// SD 1.5 stores `to_k`/`to_v` biases separately (when it stores them at
+/// all — real checkpoints are bias-less, see [`load_optional_bias`]);
+/// stack them K then V to match [`load_fused_kv`] and
+/// [`crate::cross_attention::FusedQkv`]. Each half independently falls
+/// back to zeros when absent.
 pub fn load_fused_kv_bias(
     map: &CheckpointMap,
     path: &Path,
@@ -137,8 +171,8 @@ pub fn load_fused_kv_bias(
     value_name: &str,
     dim: usize,
 ) -> io::Result<Vec<f32>> {
-    let mut key = load_tensor(map, path, key_name, &[dim])?;
-    let value = load_tensor(map, path, value_name, &[dim])?;
+    let mut key = load_optional_bias(map, path, key_name, &[dim])?;
+    let value = load_optional_bias(map, path, value_name, &[dim])?;
     key.extend_from_slice(&value);
     Ok(key)
 }

@@ -24,7 +24,7 @@ use crate::{
     device::VulkanDevice,
     group_norm::{GroupNorm, GroupNormShape},
     matmul::MatMul,
-    sd15_keys::load_fused_kv_bias,
+    sd15_keys::{load_fused_kv_bias, load_optional_bias},
     silu::Silu,
     timestep::sinusoidal,
     unet_checkpoint::load_tensor,
@@ -337,7 +337,8 @@ fn load_cross(map: &CheckpointMap, path: &Path) -> io::Result<CrossWeights> {
         &key("to_out.0.weight"),
         &[TIME_CHANNELS, TIME_CHANNELS],
     )?;
-    let qb = load_tensor(map, path, &key("to_q.bias"), &[TIME_CHANNELS])?;
+    // Real SD 1.5 attn2 projections are bias-less; absent -> zeros.
+    let qb = load_optional_bias(map, path, &key("to_q.bias"), &[TIME_CHANNELS])?;
     let bkv = load_fused_kv_bias(
         map,
         path,

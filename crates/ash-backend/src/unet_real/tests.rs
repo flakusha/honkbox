@@ -95,3 +95,68 @@ fn resblock_time_projection_matches_silu_then_linear() {
         assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
     }
 }
+
+#[test]
+fn load_cross_accepts_biasless_attn2_projections() {
+    // Real SD 1.5 layout (DreamShaper8_LCM header dump, wave D): attn2
+    // to_q/to_k/to_v are weight-only; to_out.0 keeps its bias. load_cross
+    // must resolve the q/k/v biases to zeros instead of failing the load
+    // with `checkpoint missing tensor '...attn2.to_q.bias'`.
+    let key = |suffix: &str| format!("{ROOT}middle_block.1.transformer_blocks.0.attn2.{suffix}");
+    let entries: Vec<(String, Vec<usize>)> = vec![
+        (key("to_q.weight"), vec![TIME_CHANNELS, TIME_CHANNELS]),
+        (key("to_k.weight"), vec![TIME_CHANNELS, CONTEXT_DIM]),
+        (key("to_v.weight"), vec![TIME_CHANNELS, CONTEXT_DIM]),
+        (key("to_out.0.weight"), vec![TIME_CHANNELS, TIME_CHANNELS]),
+        (key("to_out.0.bias"), vec![TIME_CHANNELS]),
+    ];
+    let total: usize = entries
+        .iter()
+        .map(|(_, shape)| shape.iter().product::<usize>())
+        .sum();
+    let mut payload = vec![0u8; total * size_of::<f32>()];
+    // Marker: to_out.0.bias (last entry) is all 1.0.
+    let marker_at = (total - TIME_CHANNELS) * size_of::<f32>();
+    for slot in payload[marker_at..]
+        .as_chunks_mut::<{ size_of::<f32>() }>()
+        .0
+    {
+        slot.copy_from_slice(&1.0f32.to_le_bytes());
+    }
+    let mut header = serde_json::Map::new();
+    let mut cursor = 0usize;
+    for (name, shape) in &entries {
+        let end = cursor + shape.iter().product::<usize>() * size_of::<f32>();
+        header.insert(
+            name.clone(),
+            serde_json::json!({"dtype": "F32", "shape": shape, "data_offsets": [cursor, end]}),
+        );
+        cursor = end;
+    }
+    let header_bytes = serde_json::to_vec(&header).expect("header");
+    let mut bytes = u64::try_from(header_bytes.len())
+        .expect("length")
+        .to_le_bytes()
+        .to_vec();
+    bytes.extend_from_slice(&header_bytes);
+    bytes.extend_from_slice(&payload);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let path = honkbox_residency::bucket_dir("ash-tests")
+        .expect("tmp bucket")
+        .join(format!(
+            "waved-load-cross-{stamp}-{}.safetensors",
+            std::process::id()
+        ));
+    std::fs::write(&path, bytes).expect("write checkpoint");
+    let map = CheckpointMap::read(&path).expect("map");
+    let weights = load_cross(&map, &path).expect("bias-less attn2 load");
+    std::fs::remove_file(&path).expect("cleanup");
+    assert_eq!(weights.bq, vec![0.0; TIME_CHANNELS]);
+    assert_eq!(weights.bkv, vec![0.0; 2 * TIME_CHANNELS]);
+    assert_eq!(weights.bo, vec![1.0; TIME_CHANNELS]);
+    assert_eq!(weights.wq.len(), TIME_CHANNELS * TIME_CHANNELS);
+    assert_eq!(weights.wkv.len(), 2 * TIME_CHANNELS * CONTEXT_DIM);
+}

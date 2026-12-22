@@ -99,3 +99,39 @@ fn fused_kv_stacks_key_before_value() {
     assert!(load_fused_kv(&map, &path, CROSS_ATTN_K, CROSS_ATTN_V, 3).is_err());
     std::fs::remove_file(path).expect("cleanup");
 }
+
+#[test]
+fn optional_bias_zero_when_absent_and_loaded_when_present() {
+    // Real SD 1.5 layout: attn2 to_q/to_k/to_v biases absent (wave D
+    // header dump of DreamShaper8_LCM: 0/16 bias keys for each).
+    let (path, map) = checkpoint(&[], &[]);
+    let zeros = load_optional_bias(&map, &path, CROSS_ATTN_Q_BIAS, &[4]).expect("absent q bias");
+    assert_eq!(zeros, vec![0.0; 4]);
+    let stacked = load_fused_kv_bias(&map, &path, CROSS_ATTN_K_BIAS, CROSS_ATTN_V_BIAS, 4)
+        .expect("absent kv biases");
+    assert_eq!(stacked, vec![0.0; 8]);
+    std::fs::remove_file(path).expect("cleanup");
+
+    // Present biases still load with exact values, and still shape-check.
+    let mut payload = Vec::new();
+    for value in 1_u8..=9 {
+        payload.extend_from_slice(&f32::from(value).to_le_bytes());
+    }
+    let entries = [
+        (CROSS_ATTN_Q_BIAS, "F32", vec![3usize]),
+        (CROSS_ATTN_K_BIAS, "F32", vec![3usize]),
+        (CROSS_ATTN_V_BIAS, "F32", vec![3usize]),
+    ];
+    let (path, map) = checkpoint(&entries, &payload);
+    assert_eq!(
+        load_optional_bias(&map, &path, CROSS_ATTN_Q_BIAS, &[3]).expect("present q bias"),
+        vec![1.0, 2.0, 3.0]
+    );
+    assert_eq!(
+        load_fused_kv_bias(&map, &path, CROSS_ATTN_K_BIAS, CROSS_ATTN_V_BIAS, 3)
+            .expect("present kv biases"),
+        vec![4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    );
+    assert!(load_optional_bias(&map, &path, CROSS_ATTN_Q_BIAS, &[2]).is_err());
+    std::fs::remove_file(path).expect("cleanup");
+}
