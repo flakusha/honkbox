@@ -307,3 +307,28 @@ pub(super) fn with_bundle_id(mut response: Response, bundle_id: &str) -> Respons
     }
     response
 }
+
+/// Bundle directory id for a registry job id: the bare ULID with no `job_`
+/// prefix, matching every other bundle kind under `<data_dir>/jobs/<ulid>/`
+/// (the commands route strips the same prefix). The registry id itself
+/// (`job_<ulid>`) is unchanged and stays the `X-Job-Id`/cancel handle.
+pub(super) fn bundle_id_for_job(job_id: &str) -> String {
+    job_id.strip_prefix("job_").unwrap_or(job_id).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundle_id_for_job;
+
+    #[test]
+    fn bundle_id_strips_registry_prefix() {
+        assert_eq!(
+            bundle_id_for_job("job_01ARZ3NDEKTSV4RRFFQ69G5FAZ"),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
+        );
+        assert_eq!(
+            bundle_id_for_job("01ARZ3NDEKTSV4RRFFQ69G5FAZ"),
+            "01ARZ3NDEKTSV4RRFFQ69G5FAZ"
+        );
+    }
+}

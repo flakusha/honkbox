@@ -11,7 +11,9 @@ use honkbox_audio_worker::{
 use salvo::http::StatusCode;
 use salvo::prelude::Response;
 
-use super::audio_multipart::{bytes_response, openai_error, with_bundle_id, with_job_id};
+use super::audio_multipart::{
+    bundle_id_for_job, bytes_response, openai_error, with_bundle_id, with_job_id,
+};
 use super::audio_upload::run_synthesis;
 use super::chat_prep::admit_then_register;
 use super::{AppConfig, SPEECH_INPUT_MAX_CHARS, validate_model};
@@ -165,7 +167,8 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
         Err((code, message)) => return openai_error(code, message, None),
     };
     let data_dir = config.data_dir.clone();
-    let bundle_job_id = job.id().to_owned();
+    let bundle_job_id = bundle_id_for_job(job.id());
+    let bundle_for_header = bundle_job_id.clone();
     let (final_format, final_extension, final_lossless) = match format {
         SpeechFormat::Wav => ("wav", "wav", true),
         SpeechFormat::Pcm => ("pcm", "pcm", true),
@@ -251,7 +254,7 @@ pub(crate) async fn post_audio_speech(config: AppConfig, req: SpeechRequest) -> 
     };
     let response = with_job_id(bytes_response(StatusCode::OK, mime, bytes), job.id());
     if bundle_written {
-        with_bundle_id(response, job.id())
+        with_bundle_id(response, &bundle_for_header)
     } else {
         response
     }

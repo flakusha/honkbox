@@ -17,7 +17,7 @@ use salvo::prelude::Response;
 use serde::Deserialize;
 
 use super::audio_multipart::{
-    bytes_response, json_response, openai_error, with_bundle_id, with_job_id,
+    bundle_id_for_job, bytes_response, json_response, openai_error, with_bundle_id, with_job_id,
 };
 use super::chat_prep::{admit_then_register, clamp_ttl_seconds};
 // The multipart helpers now live in `audio_multipart`; re-exported so the
@@ -293,8 +293,9 @@ async fn synthesize(
             format!("wav encode failed: {err}"),
         )
     })?;
+    let bundle_id = bundle_id_for_job(job.id());
     let bundle_written = if let Some(data_dir) = config.data_dir.clone() {
-        let bundle_job_id = job.id().to_owned();
+        let bundle_job_id = bundle_id.clone();
         let spec = crate::jobs::media_manifest::SpeechBundleSpec {
             input_text,
             model: model_slug,
@@ -335,7 +336,7 @@ async fn synthesize(
     };
     let response = with_job_id(bytes_response(StatusCode::OK, "audio/wav", wav), job.id());
     Ok(if bundle_written {
-        with_bundle_id(response, job.id())
+        with_bundle_id(response, &bundle_id)
     } else {
         response
     })

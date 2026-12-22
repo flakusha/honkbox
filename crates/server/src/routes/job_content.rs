@@ -256,9 +256,25 @@ pub(super) fn validate_id(id: &str) -> Result<&str, JobContentError> {
     Ok(id)
 }
 
+/// The bundle directory for a validated id under `root`: the bare-ULID dir,
+/// falling back to the legacy audio `job_<ulid>` dir minted before audio
+/// bundles adopted the bare-ULID convention. A symlinked dir never counts
+/// (the content routes refuse links downstream too).
+fn resolve_job_dir(root: &Path, id: &str) -> PathBuf {
+    let bare = root.join("jobs").join(id);
+    if std::fs::symlink_metadata(&bare).is_ok_and(|m| m.is_dir()) {
+        return bare;
+    }
+    let legacy = root.join("jobs").join(format!("job_{id}"));
+    if std::fs::symlink_metadata(&legacy).is_ok_and(|m| m.is_dir()) {
+        return legacy;
+    }
+    bare
+}
+
 /// The bundle directory for a validated id (no data dir → no bundle).
 fn job_dir(config: &AppConfig, id: &str) -> Option<PathBuf> {
-    Some(config.data_dir.as_ref()?.join("jobs").join(id))
+    Some(resolve_job_dir(config.data_dir.as_ref()?, id))
 }
 
 /// Verify additive signed params when present. Without them the route keeps

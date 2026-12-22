@@ -107,3 +107,22 @@ fn stray_scope_param_leaves_the_bearer_path_in_charge() {
     };
     assert!(check_signed("01J00000000000000000000000", "out.png", &query).is_ok());
 }
+
+/// Legacy audio bundles minted as `job_<ulid>` resolve by their bare ULID;
+/// a bare dir wins when both exist; neither existing yields the bare path.
+#[test]
+fn resolve_job_dir_prefers_bare_then_legacy_audio_dir() {
+    let root = honkbox_external_tools::scratch_dir("job-content-legacy-dir").expect("test dir");
+    let id = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
+    assert_eq!(resolve_job_dir(&root, id), root.join("jobs").join(id));
+
+    let legacy = root.join("jobs").join(format!("job_{id}"));
+    std::fs::create_dir_all(&legacy).expect("legacy dir");
+    assert_eq!(resolve_job_dir(&root, id), legacy);
+
+    let bare = root.join("jobs").join(id);
+    std::fs::create_dir_all(&bare).expect("bare dir");
+    assert_eq!(resolve_job_dir(&root, id), bare);
+
+    std::fs::remove_dir_all(&root).ok();
+}
