@@ -31,8 +31,12 @@
 //! `honkbox_download_failures_total{kind}` are owned here as `AtomicU64`
 //! grids and appended to `/metrics` by `exposition`.
 //!
-//! Startup: stale `*.part` files are left in place (resume picks them up on
-//! the next pull); only their count is logged. No automatic model eviction.
+//! Startup: `.part` files are intentional resume state, not garbage. The
+//! startup sweep only removes entries older than `STALE_PART_MAX_AGE`
+//! (7 days) under `<data_dir>/models`, and never a destination claimed by a
+//! live download; entries whose age cannot be read are kept. Only the count
+//! and the sweep report are logged. Download cancel is the other sanctioned
+//! remover. No automatic model eviction.
 
 // Explicit `#[path]` attributes keep every sub-module anchored to `src/downloads/`
 // when this file is included by the many bin-only test harnesses via
