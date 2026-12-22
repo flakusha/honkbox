@@ -9,8 +9,11 @@
 //! match the reference layout; the untied `output` head is transposed like
 //! every other `[in, out]` projection (`[hidden, vocab]` for `project_logits`).
 //!
-//! Tensor roles follow the reference operator set, not the llama.cpp `ssm_*`
-//! set: a GDN layer carries `ssm_qkv.weight`, `ssm_conv1d.weight` (with an optional
+//! Tensor roles follow the reference operator set; where a role is absent
+//! the llama.cpp GGUF names are accepted as aliases (`attn_qkv.weight` /
+//! `attn_gate.weight` on GDN layers, or split `ssm_q`/`ssm_k`/`ssm_v`
+//! parts concatenated into the fused qkv role — see [`gdn_qkv`]). A GDN
+//! layer carries `ssm_qkv.weight`, `ssm_conv1d.weight` (with an optional
 //! `ssm_conv1d.bias`), `ssm_gate.weight`, `ssm_beta.weight`, `ssm_alpha.weight`,
 //! `ssm_a`, `ssm_dt.bias`, `ssm_out.weight`; an attention layer carries
 //! `attn_qkv.weight`, `attn_gate.weight`, `attn_q_norm.weight`, `attn_k_norm.weight`,
@@ -413,6 +416,106 @@ fn layer_matrix(
     )
 }
 
+/// GDN output-gate (`z`) projection: reference `ssm_gate.weight` first,
+/// then the llama.cpp GGUF name `attn_gate.weight` carried by real
+/// `qwen35` GDN layers (`LLM_TENSOR_ATTN_GATE` in llama.cpp).
+fn gdn_gate(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    hidden: usize,
+    stats: &mut Qwen35LoadStats,
+) -> Result<ProjectionWeight, LlmError> {
+    if map.get(&format!("blk.{index}.ssm_gate.weight")).is_some() {
+        return layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden, stats);
+    }
+    if map.get(&format!("blk.{index}.attn_gate.weight")).is_some() {
+        return layer_matrix(path, map, index, "attn_gate.weight", hidden, hidden, stats);
+    }
+    Err(load_error(
+        path,
+        format!(
+            "tensor 'blk.{index}.ssm_gate.weight' missing (also tried 'blk.{index}.attn_gate.weight')"
+        ),
+    ))
+}
+
+/// GDN joint query/key/value projection for one layer.
+///
+/// Resolution order, fused first so existing bundles are unchanged:
+/// reference `ssm_qkv.weight`, then llama.cpp's `attn_qkv.weight`
+/// (`LLM_TENSOR_ATTN_QKV` on GDN layers — the name real converted
+/// `qwen35` GGUFs carry), then split `ssm_q`/`ssm_k`/`ssm_v` parts
+/// concatenated in file-major row order like [`fused_gate_up`].
+fn gdn_qkv(
+    path: &Path,
+    map: &GgufMap,
+    index: usize,
+    geometry: &Qwen35Geometry,
+    stats: &mut Qwen35LoadStats,
+) -> Result<ProjectionWeight, LlmError> {
+    let hidden = geometry.hidden;
+    let channels = 3 * hidden;
+    if map.get(&format!("blk.{index}.ssm_qkv.weight")).is_some() {
+        return layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels, stats);
+    }
+    if map.get(&format!("blk.{index}.attn_qkv.weight")).is_some() {
+        return layer_matrix(path, map, index, "attn_qkv.weight", hidden, channels, stats);
+    }
+    let parts = ["ssm_q.weight", "ssm_k.weight", "ssm_v.weight"];
+    let names: Vec<String> = parts
+        .iter()
+        .map(|role| format!("blk.{index}.{role}"))
+        .collect();
+    if names.iter().any(|name| map.get(name).is_none()) {
+        return Err(load_error(
+            path,
+            format!(
+                "tensor 'blk.{index}.ssm_qkv.weight' missing (also tried 'blk.{index}.attn_qkv.weight' and split 'blk.{index}.ssm_q.weight'/'blk.{index}.ssm_k.weight'/'blk.{index}.ssm_v.weight')"
+            ),
+        ));
+    }
+    let mut packable = 0usize;
+    for name in &names {
+        let entry = tensor(path, map, name)?;
+        expect_shape(path, entry, &[hidden, hidden])?;
+        if entry.dtype == 8 {
+            match q8_0_packed_shape(hidden) {
+                Ok(()) => packable += 1,
+                Err(Q8FallbackReason::InnerDimNotMultipleOf32) => {
+                    stats.q8_0_projection_fallbacks += 1;
+                }
+            }
+        }
+    }
+    if packable == parts.len() {
+        let mut bytes = Vec::new();
+        for name in &names {
+            match read_packed_q8_0(path, map, name, hidden, hidden)? {
+                ProjectionWeight::Q8_0 { bytes: part, .. } => bytes.extend_from_slice(&part),
+                ProjectionWeight::F32(_) => {
+                    return Err(load_error(path, "ssm_qkv q8_0 read returned f32"));
+                }
+            }
+        }
+        return Ok(ProjectionWeight::Q8_0 {
+            bytes,
+            inner: hidden,
+            cols: channels,
+        });
+    }
+    let mut fused = vec![0.0; hidden * channels];
+    for (part_index, name) in names.iter().enumerate() {
+        let file = values(path, map, name, &[hidden, hidden])?;
+        for row in 0..hidden {
+            for column in 0..hidden {
+                fused[column * channels + part_index * hidden + row] = file[row * hidden + column];
+            }
+        }
+    }
+    Ok(ProjectionWeight::F32(fused))
+}
+
 fn gdn_layer(
     path: &Path,
     map: &GgufMap,
@@ -432,7 +535,7 @@ fn gdn_layer(
         None => vec![0.0; channels],
     };
     Ok(Qwen35GdnWeights {
-        qkv: layer_matrix(path, map, index, "ssm_qkv.weight", hidden, channels, stats)?,
+        qkv: gdn_qkv(path, map, index, geometry, stats)?,
         conv: values(
             path,
             map,
@@ -440,7 +543,7 @@ fn gdn_layer(
             &[geometry.gdn_kernel, channels],
         )?,
         conv_bias,
-        gate: layer_matrix(path, map, index, "ssm_gate.weight", hidden, hidden, stats)?,
+        gate: gdn_gate(path, map, index, hidden, stats)?,
         beta: layer_matrix(path, map, index, "ssm_beta.weight", hidden, hidden, stats)?,
         alpha: layer_matrix(path, map, index, "ssm_alpha.weight", hidden, hidden, stats)?,
         a: values(path, map, &format!("blk.{index}.ssm_a"), &[geometry.heads])?,
@@ -906,5 +1009,128 @@ mod budget_tests {
             fused_gate_up(&scratch.path, &map, 0, &geometry, &mut stats).expect("f32 fallback");
         assert!(matches!(weight, ProjectionWeight::F32(values) if values.len() == 192));
         assert_eq!(stats.q8_0_projection_fallbacks, 2);
+    }
+
+    #[test]
+    fn gdn_layer_accepts_llama_names_and_split_qkv_parts() {
+        use crate::checkpoint::GgufMap;
+        use crate::checkpoint::fixture::{Scratch, Tensor, kv_str, tensor, write_gguf};
+
+        fn f32s(values: &[f32]) -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        }
+        fn f32_weight(weight: &ProjectionWeight) -> Vec<f32> {
+            match weight {
+                ProjectionWeight::F32(values) => values.clone(),
+                ProjectionWeight::Q8_0 { .. } => panic!("expected f32 weight"),
+            }
+        }
+        fn load_gdn(path: &Path, geometry: &Qwen35Geometry) -> Result<Qwen35GdnWeights, LlmError> {
+            let map = GgufMap::read(path).expect("gguf map");
+            let mut stats = Qwen35LoadStats::default();
+            gdn_layer(path, &map, 0, geometry, &mut stats)
+        }
+
+        let geometry = Qwen35Geometry {
+            hidden: 2,
+            ..model().geometry
+        };
+        let base = || -> Vec<Tensor> {
+            vec![
+                tensor("blk.0.ssm_conv1d.weight", &[4, 6], 0, vec![0; 96]),
+                tensor("blk.0.ssm_beta.weight", &[2, 2], 0, f32s(&[0.0; 4])),
+                tensor("blk.0.ssm_alpha.weight", &[2, 2], 0, f32s(&[0.0; 4])),
+                tensor("blk.0.ssm_a", &[1], 0, f32s(&[1.0])),
+                tensor("blk.0.ssm_dt.bias", &[1], 0, f32s(&[0.0])),
+                tensor("blk.0.ssm_out.weight", &[2, 2], 0, f32s(&[0.0; 4])),
+            ]
+        };
+        let fused_values: Vec<f32> = (1..=12u8).map(f32::from).collect();
+        let gate_values = [1.0_f32, 2.0, 3.0, 4.0];
+        let write = |scratch: &Scratch, tensors: Vec<Tensor>| {
+            write_gguf(
+                &scratch.path,
+                &[kv_str("general.architecture", ARCHITECTURE)],
+                &tensors,
+            );
+        };
+
+        let fused = Scratch::new("gdn-qkv-fused");
+        let mut tensors = base();
+        tensors.push(tensor(
+            "blk.0.ssm_qkv.weight",
+            &[2, 6],
+            0,
+            f32s(&fused_values),
+        ));
+        tensors.push(tensor(
+            "blk.0.ssm_gate.weight",
+            &[2, 2],
+            0,
+            f32s(&gate_values),
+        ));
+        write(&fused, tensors);
+        let fused_weights = load_gdn(&fused.path, &geometry).expect("fused loads");
+
+        let split = Scratch::new("gdn-qkv-split");
+        let mut tensors = base();
+        for (role, rows) in [
+            ("ssm_q.weight", &fused_values[0..4]),
+            ("ssm_k.weight", &fused_values[4..8]),
+            ("ssm_v.weight", &fused_values[8..12]),
+        ] {
+            tensors.push(tensor(&format!("blk.0.{role}"), &[2, 2], 0, f32s(rows)));
+        }
+        tensors.push(tensor(
+            "blk.0.ssm_gate.weight",
+            &[2, 2],
+            0,
+            f32s(&gate_values),
+        ));
+        write(&split, tensors);
+        let split_weights = load_gdn(&split.path, &geometry).expect("split loads");
+        assert_eq!(
+            f32_weight(&split_weights.qkv),
+            f32_weight(&fused_weights.qkv)
+        );
+
+        let alias = Scratch::new("gdn-qkv-alias");
+        let mut tensors = base();
+        tensors.push(tensor(
+            "blk.0.attn_qkv.weight",
+            &[2, 6],
+            0,
+            f32s(&fused_values),
+        ));
+        tensors.push(tensor(
+            "blk.0.attn_gate.weight",
+            &[2, 2],
+            0,
+            f32s(&gate_values),
+        ));
+        write(&alias, tensors);
+        let alias_weights = load_gdn(&alias.path, &geometry).expect("alias loads");
+        assert_eq!(
+            f32_weight(&alias_weights.qkv),
+            f32_weight(&fused_weights.qkv)
+        );
+        assert_eq!(
+            f32_weight(&alias_weights.gate),
+            f32_weight(&fused_weights.gate)
+        );
+
+        let missing = Scratch::new("gdn-qkv-missing");
+        write(&missing, base());
+        match load_gdn(&missing.path, &geometry) {
+            Err(LlmError::Load(text)) => {
+                assert!(text.contains("blk.0.ssm_qkv.weight"), "{text}");
+                assert!(text.contains("blk.0.attn_qkv.weight"), "{text}");
+                assert!(text.contains("ssm_q.weight"), "{text}");
+            }
+            other => panic!("expected named load error, got {other:?}"),
+        }
     }
 }
