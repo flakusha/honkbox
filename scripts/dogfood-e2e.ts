@@ -1477,6 +1477,16 @@ async function runAshLegs(
   sdSlug: string | undefined,
 ): Promise<void> {
   const base = `http://127.0.0.1:${port}`;
+
+  // The ash-sd serve path resolves its CLIP tokenizer from
+  // HONKBOX_ASH_CLIP_VOCAB_DIR (prompt.rs); mirror the dogfood var so the
+  // HTTP leg gets the same vocab dir the CLI fallback already receives.
+  const dogfoodVocab = process.env.HONKBOX_DOGFOOD_CLIP_VOCAB_DIR;
+
+  if (dogfoodVocab !== undefined) {
+    env.HONKBOX_ASH_CLIP_VOCAB_DIR = dogfoodVocab;
+  }
+
   await runner.record(
     "tts",
     "ash-tts",
@@ -1660,7 +1670,7 @@ async function runAshLegs(
   const exit = await cli.exited;
   clearTimeout(timer);
   const wallMs = Math.round(performance.now() - started);
-  const stderr = (await new Response(cli.stderr).text()).slice(0, 300);
+  const stderr = (await new Response(cli.stderr).text()).slice(0, 2000);
   const stdout = await new Response(cli.stdout).text();
   let artifactDetail = "no bundle dir on stdout";
 
