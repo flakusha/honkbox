@@ -296,3 +296,17 @@ fn gc_settings_prefer_explicit_flags_over_config() {
     assert_eq!(ttl, Duration::from_secs(5));
     assert_eq!(bytes, 22);
 }
+
+/// SIGTERM must exit inside the dogfood harness's 10s SIGKILL window:
+/// the drain+apps budgets sum below it, and a never-completing teardown
+/// phase is abandoned at its budget instead of lingering (pre-fix the
+/// 30s drain plus unbounded `apps.shutdown()` plus runtime drop hung
+/// an idle serve >45s after `server stopped`).
+#[tokio::test]
+async fn shutdown_phases_are_bounded_within_harness_window() {
+    assert!(GRACEFUL_DRAIN_BUDGET + APPS_SHUTDOWN_BUDGET < Duration::from_secs(10));
+    let started = std::time::Instant::now();
+    assert!(!bound_within(std::future::pending::<()>(), Duration::from_millis(50)).await);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(bound_within(async {}, Duration::from_secs(1)).await);
+}

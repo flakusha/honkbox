@@ -669,7 +669,17 @@ async fn main() {
     let located_data_dir = config::located_data_dir(data_dir.clone());
     let env_files = load_env_files(env_file_arg.clone(), located_data_dir.as_deref());
     match command {
-        Command::Serve(args) => serve(args, config, data_dir).await,
+        Command::Serve(args) => {
+            serve(args, config, data_dir).await;
+            // Exit explicitly: serve() drained HTTP and stopped managed
+            // apps, but dropping the tokio runtime waits on detached
+            // background loops (download rescan, swap reaper) and the
+            // un-cancellable spawn_blocking admission hashing, so a plain
+            // return lingers past the SIGTERM grace window (>45s observed
+            // after `server stopped` on an idle stub serve).
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            std::process::exit(0);
+        }
         Command::Codegen => codegen(),
         Command::Generate(args) => generate(args, config, data_dir),
         Command::Chat(args) => chat(args, config, data_dir),
@@ -891,6 +901,20 @@ fn install_resource_ledger(ledger: &config::LedgerSettings, queue_wait: Duration
             ledger.gpu_slots, ledger.vram_budget_bytes, ledger.oom_headroom_bytes, ledger.queue_cap
         );
     }
+}
+
+/// SIGTERM budgets: HTTP drain + managed-apps teardown must finish inside
+/// the dogfood harness's 10s SIGKILL window (`stopServe` in
+/// `scripts/dogfood-e2e.ts`). The old 30s drain alone blew it, and the
+/// unbounded `apps.shutdown()` after it had no ceiling at all.
+const GRACEFUL_DRAIN_BUDGET: Duration = Duration::from_secs(5);
+const APPS_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+
+/// Run `fut` to completion or abandon it at `budget` (dropping the
+/// future); `false` means it elapsed. A hung teardown phase must never
+/// hold process exit hostage.
+async fn bound_within<F: Future>(fut: F, budget: Duration) -> bool {
+    tokio::time::timeout(budget, fut).await.is_ok()
 }
 
 /// Resolve on the first SIGINT (`ctrl_c`, all platforms) or SIGTERM (unix).
@@ -1434,13 +1458,19 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     tokio::spawn(async move {
         shutdown_signal().await;
         info!("shutdown signal received: draining HTTP, then stopping managed apps");
-        handle.stop_graceful(Some(Duration::from_secs(30)));
+        handle.stop_graceful(Some(GRACEFUL_DRAIN_BUDGET));
     });
     server
         .serve(salvo_app::router(&std::sync::Arc::new(app_config)))
         .await;
     // Every managed app dies with the server; no helper survives shutdown.
-    apps.shutdown().await;
+    // Bounded (see GRACEFUL_DRAIN_BUDGET): teardown that outlives the
+    // budget is abandoned — process exit is imminent either way.
+    if bound_within(apps.shutdown(), APPS_SHUTDOWN_BUDGET).await {
+        info!("managed apps stopped");
+    } else {
+        warn!("managed-apps shutdown exceeded budget; exiting anyway");
+    }
 }
 
 /// Emit the non-fatal notices `config::load` collected, now that the
