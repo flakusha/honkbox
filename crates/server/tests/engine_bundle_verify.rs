@@ -573,3 +573,49 @@ fn static_readiness_contradicts_animation_pointer() {
     ));
     std::fs::remove_dir_all(&dir).expect("scratch cleanup");
 }
+
+#[test]
+fn unsafe_manifest_listed_name_is_rejected_before_read() {
+    // glb.name: write_bundle rejects, verify_bundle rejects (not MissingFile).
+    let dir = scratch_dir();
+    let mut bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
+    bundle.manifest.glb.name = "../escape.glb".to_owned();
+    assert!(matches!(
+        write_bundle(&dir, &bundle.manifest, &bundle.files()),
+        Err(BundleError::UnsafeName(name)) if name == "../escape.glb"
+    ));
+    assert!(!dir.exists(), "a refused write creates nothing");
+
+    let dir = scratch_dir();
+    let bundle = sample_bundle(EngineBundleProfile::Web, Vec::new(), false);
+    bundle.write(&dir);
+    let mut bad = bundle.manifest.clone();
+    bad.glb.name = "../escape.glb".to_owned();
+    rewrite_manifest(&dir, &bad);
+    assert!(matches!(
+        verify_bundle(&dir),
+        Err(BundleError::UnsafeName(name)) if name == "../escape.glb"
+    ));
+
+    // texture name: rejected before read.
+    let mut bad = bundle.manifest.clone();
+    bad.textures[0].name = "nested/albedo.bin".to_owned();
+    rewrite_manifest(&dir, &bad);
+    assert!(matches!(
+        verify_bundle(&dir),
+        Err(BundleError::UnsafeName(name)) if name == "nested/albedo.bin"
+    ));
+
+    // splat name: rejected before read.
+    let mut bad = bundle.manifest.clone();
+    bad.splats.push(EngineBundleFile {
+        name: "bad/cloud.splat".to_owned(),
+        sha256: "0".repeat(64),
+    });
+    rewrite_manifest(&dir, &bad);
+    assert!(matches!(
+        verify_bundle(&dir),
+        Err(BundleError::UnsafeName(name)) if name == "bad/cloud.splat"
+    ));
+    std::fs::remove_dir_all(&dir).expect("scratch cleanup");
+}

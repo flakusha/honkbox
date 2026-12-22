@@ -253,6 +253,11 @@ fn inspect<'a>(bytes: &'a [u8], limits: &SvgLimits) -> Result<(&'a str, SvgDocum
         .height
         .or_else(|| shape.view_box.map(|view_box| view_box.1))
         .unwrap_or(DEFAULT_HEIGHT);
+    if width == 0 || height == 0 {
+        return Err(SvgError::Invalid {
+            detail: format!("the SVG viewport must not have a zero dimension ({width}x{height})"),
+        });
+    }
     let pixels = u64::from(width) * u64::from(height);
     if pixels > limits.max_pixels {
         return Err(SvgError::RasterTooLarge {

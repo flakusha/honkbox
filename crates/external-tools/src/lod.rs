@@ -192,6 +192,10 @@ pub fn validate(set: &LodSet) -> Result<ValidatedLodSet, LodError> {
         if base != set.base {
             return Err(failure("mixed_base", level.name.clone()));
         }
+        let expected = format!("{}.{ext}", level_name(&set.base, index));
+        if level.name != expected {
+            return Err(failure("bad_name", level.name.clone()));
+        }
         if let Some(first) = extension {
             if ext != first {
                 return Err(failure("mixed_container", level.name.clone()));

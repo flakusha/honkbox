@@ -233,6 +233,21 @@ fn viewport_over_the_pixel_limit_is_rejected() {
     }
 }
 
+/// A zero-dimension viewport is rejected by name (never rasterized).
+#[test]
+fn zero_dimension_viewport_is_rejected() {
+    for source in [
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="10"></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="0"></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 10"></svg>"#,
+    ] {
+        match svg::validate_svg(source.as_bytes(), &limits()) {
+            Err(SvgError::Invalid { .. }) => {}
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+}
+
 /// A document exactly at the nesting-depth cap is accepted.
 #[test]
 fn document_at_the_depth_cap_is_accepted() {

@@ -175,6 +175,13 @@ fn listed_sha<'a>(manifest: &'a EngineBundleManifest, name: &str) -> Option<&'a 
 /// manifest can contradict itself on are refused. Absent fields are unknown,
 /// not zero: an old manifest verifies unchanged.
 fn validate_metadata(manifest: &EngineBundleManifest) -> Result<(), BundleError> {
+    check_name(&manifest.glb.name)?;
+    for texture in &manifest.textures {
+        check_name(&texture.name)?;
+    }
+    for splat in &manifest.splats {
+        check_name(&splat.name)?;
+    }
     if let Some(units) = &manifest.units
         && units.trim().is_empty()
     {

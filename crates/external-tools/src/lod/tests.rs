@@ -105,6 +105,26 @@ fn renamed_files_fail_with_a_named_error() {
 }
 
 #[test]
+fn non_canonical_level_names_are_rejected() {
+    // Leading-zero index is not the canonical name for index 0.
+    let mut levels = three_levels();
+    levels[0].name = "rock_LOD00.glb".to_owned();
+    let err = validate(&set("rock", levels)).unwrap_err();
+    assert_eq!(err.code, "bad_name");
+    assert_eq!(err.field, "rock_LOD00.glb");
+
+    // Leading-zero index is not the canonical name for index 1.
+    let mut levels = three_levels();
+    levels[1].name = "rock_LOD01.glb".to_owned();
+    let err = validate(&set("rock", levels)).unwrap_err();
+    assert_eq!(err.code, "bad_name");
+    assert_eq!(err.field, "rock_LOD01.glb");
+
+    // Canonical names remain valid.
+    validate(&set("rock", three_levels())).expect("canonical names validate");
+}
+
+#[test]
 fn gaps_duplicates_and_empty_sets_are_rejected() {
     let mut levels = three_levels();
     levels.remove(1);
