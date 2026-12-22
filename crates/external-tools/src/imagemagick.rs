@@ -222,7 +222,14 @@ pub fn check_job(job: &ContactSheetJob) -> Result<(u32, u32), ImagemagickError> 
         return Err(ImagemagickError::Job("tile".to_owned()));
     }
     for frame in &job.frames {
-        if !frame.starts_with(&job.job_dir) {
+        if !frame.starts_with(&job.job_dir)
+            || frame.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        {
             return Err(ImagemagickError::Job("frame outside job dir".to_owned()));
         }
         if frame

@@ -118,6 +118,25 @@ fn bounds_and_png_only_inputs_are_checked() {
     assert!(matches!(check_job(&job), Err(ImagemagickError::Job(_))));
 }
 
+#[test]
+fn traversal_frame_path_is_rejected() {
+    let root = dir("traversal");
+    let job_dir = root.join("job");
+    std::fs::create_dir_all(&job_dir).expect("job dir");
+    let frame = job_dir.join("../outside.png");
+    assert!(frame.starts_with(&job_dir));
+    let job = ContactSheetJob {
+        job_dir: job_dir.clone(),
+        frames: vec![frame],
+        columns: 1,
+        tile_width: 1,
+        tile_height: 1,
+        deadline: Duration::from_secs(30),
+    };
+    let err = check_job(&job).expect_err("traversal must be rejected");
+    assert!(matches!(err, ImagemagickError::Job(msg) if msg == "frame outside job dir"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_probed_binary_tiles_png_frames_and_records_argv_and_digests() {

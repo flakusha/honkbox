@@ -167,7 +167,12 @@ pub fn check_report(report: &RigReport) -> Result<(), RigError> {
     {
         return Err(RigError::Report("base-rig warning".to_owned()));
     }
-    if report.output_rig.is_empty() || report.output_rig.contains("..") {
+    let name = report.output_rig.as_str();
+    let plain = std::path::Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        == Some(name);
+    if name.is_empty() || name == "." || name == ".." || !plain {
         return Err(RigError::Report("output_rig".to_owned()));
     }
     Ok(())

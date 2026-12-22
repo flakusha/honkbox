@@ -136,3 +136,27 @@ fn live_blender_auto_weights() {
     let manifest = run(&job, &AtomicBool::new(false)).expect("live rig");
     assert_eq!(manifest["report"]["unweighted_vertices"], 0);
 }
+
+#[test]
+fn check_report_rejects_unsafe_output_rig() {
+    let base = RigReport {
+        schema: REPORT_SCHEMA.to_owned(),
+        recipe_version: RECIPE_VERSION.to_owned(),
+        tool_version: "blender 4.5.0".to_owned(),
+        bones: vec!["spine".to_owned()],
+        weight_groups: vec!["spine".to_owned()],
+        unweighted_vertices: 0,
+        warnings: vec!["base mesh rig only: hand-tweaking required".to_owned()],
+        output_rig: "output_rig.glb".to_owned(),
+    };
+    assert!(check_report(&base).is_ok());
+
+    for name in ["/tmp/pwn.glb", "sub/evil.glb", "../evil.glb", "", ".", ".."] {
+        let mut bad = base.clone();
+        bad.output_rig = name.to_owned();
+        assert!(
+            matches!(check_report(&bad), Err(RigError::Report(field)) if field == "output_rig"),
+            "expected output_rig rejection for {name:?}"
+        );
+    }
+}
