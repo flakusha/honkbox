@@ -576,11 +576,43 @@ pub(crate) fn admit_eager_llm(
     };
     // Admit the concrete load BEFORE touching the model file — identical
     // ordering to `swap::catalog_llm_loader`.
-    let path = std::path::PathBuf::from(&entry.path);
-    let quant = honkbox_registry::probe_quant_label(std::path::Path::new(&entry.path));
-    let plan = honkbox_llm_worker::LlmLoadPlan::new(path, opts).with_quant(quant);
-    match plan.admit(honkbox_residency::global()) {
-        Ok(lease) => EagerAdmission::Admitted(lease),
+    admit_eager_llm_path(llm_backend, std::path::Path::new(&entry.path), opts)
+}
+
+/// The one plan-admission core for every local-weight LLM load (serve
+/// eager, CLI `chat`/`logits`): build the concrete
+/// [`honkbox_llm_worker::LlmLoadPlan`] from the resolved path + options
+/// and admit it BEFORE the load. `Ok(None)` = non-local backend (stub /
+/// attached / llama-server touch no local weights — the serve stub
+/// classification, zero demand), `Ok(Some(lease))` = admitted (hold
+/// across load+run), `Err` = the ledger's named `Busy`/`Oversized`
+/// refusal, pre-load.
+pub(crate) fn admit_llm_path<'a>(
+    ledger: &'a honkbox_residency::Ledger,
+    llm_backend: backends::LlmBackend,
+    path: &std::path::Path,
+    opts: honkbox_llm_worker::LlmOptions,
+) -> Result<Option<honkbox_residency::Lease<'a>>, honkbox_residency::AcquireError> {
+    if !matches!(
+        llm_backend,
+        backends::LlmBackend::LlamaCpp | backends::LlmBackend::Ash
+    ) {
+        return Ok(None);
+    }
+    let quant = honkbox_registry::probe_quant_label(path);
+    let plan = honkbox_llm_worker::LlmLoadPlan::new(path.to_path_buf(), opts).with_quant(quant);
+    plan.admit(ledger).map(Some)
+}
+
+/// Serve-eager wrapper over [`admit_llm_path`] against the process ledger.
+fn admit_eager_llm_path(
+    llm_backend: backends::LlmBackend,
+    path: &std::path::Path,
+    opts: honkbox_llm_worker::LlmOptions,
+) -> EagerAdmission {
+    match admit_llm_path(honkbox_residency::global(), llm_backend, path, opts) {
+        Ok(Some(lease)) => EagerAdmission::Admitted(lease),
+        Ok(None) => EagerAdmission::NotApplicable,
         Err(honkbox_residency::AcquireError::Busy) => EagerAdmission::Busy,
         Err(honkbox_residency::AcquireError::Oversized { what }) => EagerAdmission::Oversized {
             what: what.to_string(),
@@ -588,6 +620,32 @@ pub(crate) fn admit_eager_llm(
     }
 }
 
+/// CLI (`chat`/`logits`) plan admission: mirror the serve eager path —
+/// sibling-mmproj discovery exactly as `make_llm` applies it, plan admit
+/// before the load, lease held by the caller across load+run, refusals
+/// exit-1 with the same named shapes as serve (`Busy` = gpu slot busy,
+/// `Oversized` carries the ledger `what`). Stub/attached/llama-server
+/// are `NotApplicable` (no lease), like serve.
+fn admit_cli_llm(
+    llm_backend: backends::LlmBackend,
+    path: &std::path::Path,
+    mut opts: honkbox_llm_worker::LlmOptions,
+    label: &str,
+) -> Option<honkbox_residency::Lease<'static>> {
+    opts.mmproj_path = honkbox_llm_worker::VISION_COMPILED
+        .then(|| honkbox_registry::sibling_mmproj(path))
+        .flatten();
+    match admit_llm_path(honkbox_residency::global(), llm_backend, path, opts) {
+        Ok(lease) => lease,
+        Err(honkbox_residency::AcquireError::Busy) => or_exit(Err(format!(
+            "gpu slot busy: another load or inference is running; not loading {label}"
+        ))),
+        Err(honkbox_residency::AcquireError::Oversized { what }) => or_exit(Err(format!(
+            "resource demand for the load exceeds the configured capacity ({what}); \
+             no admission queue can ever grant it; not loading {label}"
+        ))),
+    }
+}
 /// P1 swap manager for the chat modality: load-on-demand + TTL/LRU
 /// eviction, active only with the real llama backend (a stub server keeps
 /// its single zero-cost stub pipeline; SD/audio stay startup-loaded — their
@@ -1677,23 +1735,23 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
         LlmBackend::LlamaCpp | LlmBackend::Ash => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
-    // Admit BEFORE the model loads (TASK-llm-load-plan-admission): the
-    // local-weight backends take the process GPU slot across the
-    // construction and fail loudly on a busy slot instead of loading;
-    // stub/attached/llama-server touch no weights at construction and skip
-    // it. Same ordering as the `logits` subcommand and the serve eager
-    // path (`admit_eager_llm`).
+    // Plan-admit BEFORE the model loads (TASK-llm-load-plan-admission):
+    // for the local-weight backends build the concrete `LlmLoadPlan`
+    // from the resolved file + the same options `make_llm` will use and
+    // admit it (Busy/Oversized refused by name pre-load, lease held
+    // across load+inference); stub/attached/llama-server touch no
+    // weights and are NotApplicable, exactly like the serve eager path.
     let _lease = if matches!(llm_backend, LlmBackend::LlamaCpp | LlmBackend::Ash) {
-        Some(or_exit(
-            honkbox_residency::global()
-                .try_acquire(honkbox_residency::ResourceKind::Llm)
-                .map_err(|err| {
-                    format!(
-                        "gpu slot busy: another load or inference is running; \
-                         not loading {model}: {err}"
-                    )
-                }),
-        ))
+        let path = resolve_model(&found, &model);
+        let opts = swap::llm_options(
+            llm_cache,
+            vram_budget,
+            loaded.llm.moe_settings(),
+            loaded.llm.kv_cache_quant,
+            loaded.llm.spec_decode.clone(),
+            loaded.llm.prefix_kv_reuse,
+        );
+        admit_cli_llm(llm_backend, &path, opts, &model)
     } else {
         None
     };
@@ -1771,9 +1829,29 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         Ok(text) => text,
         Err(_) => prompt.clone(),
     };
-    // Reserve BEFORE the model loads; same fixed `llm` job kind as `chat`.
-    let _lease =
-        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
+    // Plan-admit BEFORE the model loads (TASK-llm-load-plan-admission),
+    // mirroring `chat` and the serve eager path: the direct model path +
+    // the same options `make_llm` will use build the concrete
+    // `LlmLoadPlan`; Busy/Oversized are refused by name pre-load and the
+    // lease is held across load+run. Stub/attached/llama-server touch no
+    // local weights and are NotApplicable (previously this acquired the
+    // slot unconditionally for every backend).
+    let _lease = if matches!(llm_backend, LlmBackend::LlamaCpp | LlmBackend::Ash) {
+        let opts = swap::llm_options(
+            crate::config::CacheConfig {
+                n_gpu_layers,
+                ..Default::default()
+            },
+            None,
+            loaded.llm.moe_settings(),
+            loaded.llm.kv_cache_quant,
+            loaded.llm.spec_decode.clone(),
+            loaded.llm.prefix_kv_reuse,
+        );
+        admit_cli_llm(llm_backend, &model, opts, &model.display().to_string())
+    } else {
+        None
+    };
     // Construct through the shared `backends::make_llm` seam so every
     // `--llm-backend` flows through the same constructor. The CLI addresses
     // the model by direct path, so the resolver returns it verbatim without
@@ -1863,18 +1941,18 @@ fn transcribe(args: TranscribeArgs, config: Option<PathBuf>, data_dir_flag: Opti
         SttBackend::AudioCpp | SttBackend::Whisper => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
-    let pipe = backends::make_stt(
-        stt_backend,
-        Some(model.as_str()),
-        Some(stt_audiocpp_family.as_str()),
-        &resolve,
-    );
     // Reserve BEFORE the model loads. Audio pipelines share the `llm`
     // admission bucket (the fixed ledger vocabulary has no audio kind; see
     // `run_transcription` in routes.rs). The CLI takes the fast path only:
     // a busy slot exits loudly instead of queueing, as it always has.
     let _lease =
         or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
+    let pipe = backends::make_stt(
+        stt_backend,
+        Some(model.as_str()),
+        Some(stt_audiocpp_family.as_str()),
+        &resolve,
+    );
     let out_tx = or_exit(pipe.transcribe(
         &pcm,
         sample_rate,
@@ -1930,6 +2008,11 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
         TtsBackend::Kokoro | TtsBackend::AudioCpp => scan_models(cfg),
     };
     let resolve = |slug: &str| resolve_model(&found, slug);
+    // Audio pipelines share the `llm` admission bucket (see the transcribe
+    // CLI comment above); fast path only, a busy slot exits loudly.
+    // Reserved BEFORE the construct, held across load+run.
+    let _lease =
+        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
     let pipe = backends::make_tts(
         tts_backend,
         Some(model.as_str()),
@@ -1937,10 +2020,6 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
         &resolve,
     );
     let started = std::time::Instant::now();
-    // Audio pipelines share the `llm` admission bucket (see the transcribe
-    // CLI comment above); fast path only, a busy slot exits loudly.
-    let _lease =
-        or_exit(honkbox_residency::global().try_acquire(honkbox_residency::ResourceKind::Llm));
     let audio = or_exit(pipe.synthesize(&honkbox_audio_worker::SynthesizeRequest {
         model,
         text,
@@ -2009,9 +2088,14 @@ mod eager_admission_tests {
     /// A few bytes of non-model scratch under the honkbox temp root: the
     /// admission path stats it for the weight estimate and never loads it.
     fn tiny_model_file() -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = honkbox_residency::tmp_root().join("eager-admission-tests");
         std::fs::create_dir_all(&dir).expect("scratch dir");
-        let path = dir.join(format!("eager-{}.gguf", std::process::id()));
+        // Per-call unique name: admission tests run in parallel and each
+        // removes its scratch file, so a shared name races (a deleted
+        // file stats as zero demand and wrongly fits any budget).
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("eager-{}-{seq}.gguf", std::process::id()));
         std::fs::write(&path, b"not-a-checkpoint").expect("write scratch model");
         path
     }
@@ -2089,6 +2173,93 @@ mod eager_admission_tests {
             !honkbox_residency::global().is_busy(),
             "dropping the lease must free the slot"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn tiny_ledger(vram_bytes: u64) -> honkbox_residency::Ledger {
+        let ledger = honkbox_residency::Ledger::new();
+        ledger.configure_devices(vec![honkbox_residency::DeviceSlot::with_capacity(
+            honkbox_residency::DeviceId::new(0),
+            "gpu:0",
+            1,
+            vram_bytes,
+        )]);
+        ledger
+    }
+
+    #[test]
+    fn cli_path_nonlocal_backends_are_not_applicable() {
+        // Stub/attached/llama-server classify zero-demand N/A on the CLI
+        // paths too, exactly like serve (no lease taken).
+        let ledger = tiny_ledger(1 << 20);
+        let path = tiny_model_file();
+        for backend in [
+            backends::LlmBackend::Stub,
+            backends::LlmBackend::Attached,
+            backends::LlmBackend::LlamaServer,
+        ] {
+            let decision = admit_llm_path(
+                &ledger,
+                backend,
+                &path,
+                honkbox_llm_worker::LlmOptions::default(),
+            );
+            assert!(matches!(decision, Ok(None)), "{backend:?} must be N/A");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cli_path_over_budget_refused_by_name_pre_load() {
+        // 1-byte VRAM budget vs the tiny file's x4 demand: both local
+        // backends are refused Oversized (named `what`) before any load.
+        let ledger = tiny_ledger(1);
+        let path = tiny_model_file();
+        for backend in [backends::LlmBackend::LlamaCpp, backends::LlmBackend::Ash] {
+            let refusal = admit_llm_path(
+                &ledger,
+                backend,
+                &path,
+                honkbox_llm_worker::LlmOptions::default(),
+            );
+            match refusal {
+                Err(honkbox_residency::AcquireError::Oversized { what }) => {
+                    assert!(!what.is_empty(), "oversized refusal must name its cause");
+                }
+                other => panic!("{backend:?} over-budget plan must be Oversized, got {other:?}"),
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cli_path_fitting_plan_admitted_and_holds_slot() {
+        // 1 MiB budget fits the tiny file's demand: admitted, and the
+        // lease holds the slot (a second admission sees Busy) until dropped.
+        let ledger = tiny_ledger(1 << 20);
+        let path = tiny_model_file();
+        for backend in [backends::LlmBackend::LlamaCpp, backends::LlmBackend::Ash] {
+            let admitted = admit_llm_path(
+                &ledger,
+                backend,
+                &path,
+                honkbox_llm_worker::LlmOptions::default(),
+            );
+            let Some(lease) = admitted.expect("fitting plan must admit") else {
+                panic!("{backend:?} is a local backend and must take a lease");
+            };
+            let second = admit_llm_path(
+                &ledger,
+                backend,
+                &path,
+                honkbox_llm_worker::LlmOptions::default(),
+            );
+            assert!(
+                matches!(second, Err(honkbox_residency::AcquireError::Busy)),
+                "held lease must refuse a concurrent load with Busy"
+            );
+            drop(lease);
+        }
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -1,6 +1,6 @@
 # TASK: Split LLM load-plan from run (admit before load)
 
-Status: in progress
+Status: done
 Reopened 2026-12-19: No evidence recorded for the admission-path boxes.
 Priority: P0
 Epic: epic-llm-expansion
@@ -31,7 +31,7 @@ Plan/recipe split from `kryptic-sh/infr` (MIT — one `Backend` trait per model 
 ## Acceptance criteria
 
 - [x] No load path bypasses admission; refusal precedes any allocation.
-- [ ] llama.cpp, stub, and any future backend share the one admission path.
+- [x] llama.cpp, stub, and any future backend share the one admission path.
 - [x] No GPU, checkpoint, download, or new dependency in any test.
 
 
@@ -82,4 +82,16 @@ Demand accounting re-verified: `LlmLoadPlan::memory_demand` (`crates/llm-worker/
 2. `logits` CLI (`main.rs:1743-1744`): unconditional kind-only `try_acquire(Llm)` — no plan demand, acquires even for stub/attached. Fix: same plan-admission replacement gated to `LlamaCpp | Ash`.
 3. Out-of-ticket observation (non-LLM): `transcribe`/`synthesize` CLIs construct via `make_stt`/`make_tts` BEFORE `try_acquire` (`main.rs:1834` vs :1845, :1901 vs :1911) despite Reserve-BEFORE comments; constructor eagerness unverified this lane.
 
-Once blockers 1-2 land, Box 2 can be ticked and this ticket closed. Status remains in progress.
+Once blockers 1-2 land, Box 2 can be ticked and this ticket is closed. Status remains in progress.
+
+## Verified (wave2 CLI admission, 2026-12-22 — gaps 1-2 FIXED, Box 2 ticked, Status done)
+
+Branch `fix/cli-plan-admission-2026-12-22` off master `3c68365a`. One shared core now serves serve-eager and both CLIs: `admit_llm_path` (`crates/server/src/main.rs`) builds the concrete `LlmLoadPlan` from resolved path + `swap::llm_options` and admits BEFORE load; `admit_eager_llm` (serve, unchanged classification) and `admit_cli_llm` (chat/logits, sibling-mmproj exactly as `make_llm`, lease held across load+run) both route through it. Named refusals mirror serve: Busy = `gpu slot busy: another load or inference is running; not loading <model>`, Oversized = `resource demand for the load exceeds the configured capacity (<what>); no admission queue can ever grant it; not loading <model>`.
+
+- Gap 1 (`chat` CLI): kind-only `try_acquire(Llm)` replaced — slug resolves via `resolve_model(&found, &model)`, options via `swap::llm_options(llm_cache, vram_budget, [llm] moe/kv/spec/prefix)`, plan admitted pre-load.
+- Gap 2 (`logits` CLI): unconditional acquire replaced — direct model path + `swap::llm_options(CacheConfig{n_gpu_layers}, None, [llm] moe/kv/spec/prefix)`, plan admitted pre-load; stub/attached/llama-server are explicitly NotApplicable (no lease), mirroring serve stub semantics instead of the old always-acquire.
+- Observation 3 (non-blocking, fixed anyway as trivially same-pattern): `transcribe`/`synthesize` CLIs now `try_acquire` BEFORE `make_stt`/`make_tts` (lease held across construct+run), matching their Reserve-BEFORE comments.
+- Tests (`eager_admission_tests`, fresh tiny-budget `Ledger` via `configure_devices`, no weights/GPU): `cli_path_over_budget_refused_by_name_pre_load` (1-byte VRAM budget, LlamaCpp+Ash refused `Oversized{what}` non-empty), `cli_path_fitting_plan_admitted_and_holds_slot` (1 MiB budget, admitted, second admission `Busy` until lease dropped, both backends), `cli_path_nonlocal_backends_are_not_applicable` (Stub/Attached/LlamaServer `Ok(None)`). Scratch files made per-call unique (parallel tests removing a shared path raced to zero demand).
+- Gates (`CARGO_TARGET_DIR=/tmp/honkbox/cargo-e2e`, sibling P0-2 poll bounded, /tmp >=15G): `cargo test --locked -p honkbox-server --bin honkbox admission` 17 passed/0 failed (858 filtered; first run 16/1 = the scratch-path race above, fixed), scoped `rustfmt` on main.rs clean, `cargo clippy --locked -p honkbox-server --all-targets` EXIT 0 with no main.rs findings (only pre-existing drift, e.g. svg_safety:347 semicolon lint, recorded not fixed), `bun run plan:index:validate` EXIT 0 (35 epics/566 tickets).
+
+Box 2 ticked on this evidence; Status done.
