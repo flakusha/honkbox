@@ -52,24 +52,23 @@ pub const SECOND_CROSSATTN_BLOCKS: &[PlanBlock] = &[
 ];
 
 /// Golden key and checkpoint key (under `model.diffusion_model.`) of every
-/// stored tensor, in golden order.
+/// stored tensor, in golden order. The `down.bq`/`down.bkv` checkpoint keys
+/// are empty: real SD1.5 `attn2.to_q`/`to_k`/`to_v` are bias-less, so those
+/// stored biases are zeros (`sd15_keys::load_optional_bias`), not required
+/// checkpoint tensors. Only `to_out.0` biases are required.
 pub const TENSORS: [(&str, &str); TENSOR_COUNT] = [
     (
         "down.wq",
         "middle_block.1.transformer_blocks.1.attn2.to_q.weight",
     ),
-    (
-        "down.bq",
-        "middle_block.1.transformer_blocks.1.attn2.to_q.bias",
-    ),
+    // No checkpoint tensor: absent in real SD1.5 (zeros).
+    ("down.bq", ""),
     (
         "down.wkv",
         "middle_block.1.transformer_blocks.1.attn2.{to_k,to_v}.weight",
     ),
-    (
-        "down.bkv",
-        "middle_block.1.transformer_blocks.1.attn2.{to_k,to_v}.bias",
-    ),
+    // No checkpoint tensor: absent in real SD1.5 (zeros).
+    ("down.bkv", ""),
     (
         "down.wo",
         "middle_block.1.transformer_blocks.1.attn2.to_out.0.weight",
@@ -116,11 +115,11 @@ pub const SD15_MID: G2Geometry = G2Geometry {
 pub struct CrossWeights {
     /// `[dim, dim]` `to_q` in `MatMul` order.
     pub wq: Vec<f32>,
-    /// `[dim]` `to_q.bias`.
+    /// `[dim]` `to_q.bias`; absent in real SD1.5 checkpoints (zeros).
     pub bq: Vec<f32>,
     /// `[2·dim, context_dim]` `to_k` rows then `to_v` rows.
     pub wkv: Vec<f32>,
-    /// `[2·dim]` `to_k.bias` then `to_v.bias`.
+    /// `[2·dim]` `to_k.bias` then `to_v.bias`; absent in real SD1.5 (zeros).
     pub bkv: Vec<f32>,
     /// `[dim, dim]` `to_out.0` in `MatMul` order.
     pub wo: Vec<f32>,

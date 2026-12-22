@@ -21,7 +21,7 @@ Resources: GPU opt-in only via `--include-ignored`; local fixture via `HONKBOX_A
 - [x] `complete_stream` emits tokens incrementally; cancel mid-stream stops work via the state runtime (abort no longer a no-op).
 - [x] `logits_topk` produces a dump matching the deterministic contract.
 - [x] `backend_id()` remains `ash-llm`; `/v1/chat` flows unchanged at the `Arc<dyn LlmPipeline>` seam (`crates/server/src/backends.rs:99`).
-- [ ] The three criteria above hold for the real Qwen3.5-9B Q4_K_M artifact on-device at a usable tok/s (blocked; see Outcome).
+- [ ] The three criteria above hold for the real Qwen3.5-9B Q4_K_M artifact on-device at a usable tok/s (functionally verified 2026-12-22, perf-blocked; see Outcome).
 
 ## Outcome
 
@@ -164,3 +164,26 @@ finalized/pushed at note time):
 - Still open and unmeasured: the real Qwen3.5-9B Q4_K_M leg (the line 24 box
   stays unchecked), and `ssm_norm` still has no symbol under
   `crates/ash-backend/src/llm/`.
+
+## Real-model probe (2026-12-22, wave2 closeout)
+
+Master `3c68365a` + wave2 sd15-spec work, server built
+`--features ash-sd,ash-llm` into `/tmp/honkbox/cargo-e2e`, binary copied to
+`/tmp/honkbox/honkbox-ash-wave2`, blob
+`llm:hub/models--llmfan46--Qwen3.5-9B-Ultra-Uncensored-Heretic-GGUF/snapshots/b93c15ba249eab3e624576411621d1d1d4696973/Qwen3.5-9B-Ultra-Uncensored-Heretic-Q4_K_M.gguf`
+(5,527,953,952 B):
+
+- Eager load to healthy: ~89 s; RSS at health 10,148,180 KB (~9.7 GiB),
+  inside the 24 GiB device budget (wave-E packed residency holds).
+- Streaming chat, prompt 16 tok: **64 completion tokens in 495 s wall
+  (~0.13 tok/s incl. prefill), finish_reason `length`, coherent output**
+  (`<think>` reasoning: "Determine Key Information/Themes..." for a moon
+  paragraph prompt). A 128-token non-streaming attempt did not finish
+  inside a 240 s window.
+- Verdict: functionally PASS on the real artifact (load, prefill, decode,
+  sampling, coherent text, RSS within budget) but **not a usable tok/s**
+  (~7.7 s/token), so the line-24 box stays unchecked. No minimal defect
+  was evidenced without profiling the per-token GPU-dispatch/host-slice
+  split; next step is a decode profile (per-projection dispatch + upload
+  vs host GDN/attention/norm time per token), not a speculative fix.
+  Evidence: `.tmp/intercom/FIXED-wave2-ashcloseout-2026-12-22.md`.

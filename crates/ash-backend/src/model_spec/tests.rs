@@ -63,13 +63,15 @@ fn reduced_spec_declares_executed_topology_and_required_keys() {
     }
     assert_eq!(SD15_REDUCED.mid_level.resnets.len(), 2);
     assert_eq!(SD15_REDUCED.projections.len(), 2);
+    // Real SD1.5 attn2 to_q/to_k/to_v are bias-less: the spec must not
+    // declare (hence validate must not require) those bias tensors.
+    assert_eq!(SD15_REDUCED.cross.qb, None);
+    assert_eq!(SD15_REDUCED.cross.kb, None);
+    assert_eq!(SD15_REDUCED.cross.vb, None);
     let keys = tensor_keys(&SD15_REDUCED);
     for key in [
         "down_blocks.0.resnets.0.emb_layers.1.bias",
         "input_blocks.4.0.skip_connection.weight",
-        "middle_block.1.transformer_blocks.0.attn2.to_q.bias",
-        "middle_block.1.transformer_blocks.0.attn2.to_k.bias",
-        "middle_block.1.transformer_blocks.0.attn2.to_v.bias",
         "middle_block.1.transformer_blocks.0.attn2.to_out.0.weight",
         "output_blocks.10.0.skip_connection.weight",
         "time_embedding.linear_2.bias",

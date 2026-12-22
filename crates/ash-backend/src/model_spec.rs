@@ -63,21 +63,25 @@ pub struct TimestepKeys<'a> {
     pub linear2: ConvKeys<'a>,
 }
 
-/// Mid-block cross-attention projection weights and biases.
+/// Mid-block cross-attention projection weights and biases. Real SD1.5
+/// `attn2.to_q`/`to_k`/`to_v` are bias-less (only `to_out.0` carries a
+/// bias); the bias fields are `None` there so `tensor_keys`/`validate`
+/// never require tensors a real checkpoint does not store (cf.
+/// `sd15_keys::load_optional_bias`).
 #[derive(Debug, Clone, Copy)]
 pub struct CrossKeys<'a> {
     /// Query projection weight.
     pub q: &'a str,
-    /// Query projection bias.
-    pub qb: &'a str,
+    /// Query projection bias, if the checkpoint stores one.
+    pub qb: Option<&'a str>,
     /// Key projection weight.
     pub k: &'a str,
-    /// Key projection bias.
-    pub kb: &'a str,
+    /// Key projection bias, if the checkpoint stores one.
+    pub kb: Option<&'a str>,
     /// Value projection weight.
     pub v: &'a str,
-    /// Value projection bias.
-    pub vb: &'a str,
+    /// Value projection bias, if the checkpoint stores one.
+    pub vb: Option<&'a str>,
     /// Output projection weight and bias.
     pub out: ConvKeys<'a>,
 }
@@ -204,11 +208,17 @@ pub fn tensor_keys(spec: &UnetModelSpec<'_>) -> Vec<(String, String)> {
         }
     }
     weight_key("cross q", spec.cross.q, &mut out);
-    weight_key("cross q bias", spec.cross.qb, &mut out);
+    if let Some(key) = spec.cross.qb {
+        weight_key("cross q bias", key, &mut out);
+    }
     weight_key("cross k", spec.cross.k, &mut out);
-    weight_key("cross k bias", spec.cross.kb, &mut out);
+    if let Some(key) = spec.cross.kb {
+        weight_key("cross k bias", key, &mut out);
+    }
     weight_key("cross v", spec.cross.v, &mut out);
-    weight_key("cross v bias", spec.cross.vb, &mut out);
+    if let Some(key) = spec.cross.vb {
+        weight_key("cross v bias", key, &mut out);
+    }
     conv_keys("cross out", spec.cross.out, &mut out);
     for (index, keys) in spec.projections.iter().enumerate() {
         conv_keys(&format!("projection {index}"), *keys, &mut out);
@@ -385,11 +395,11 @@ static MID_RESNETS: [ResnetKeys<'static>; 2] = [
 
 static CROSS: CrossKeys<'static> = CrossKeys {
     q: "middle_block.1.transformer_blocks.0.attn2.to_q.weight",
-    qb: "middle_block.1.transformer_blocks.0.attn2.to_q.bias",
+    qb: None,
     k: "middle_block.1.transformer_blocks.0.attn2.to_k.weight",
-    kb: "middle_block.1.transformer_blocks.0.attn2.to_k.bias",
+    kb: None,
     v: "middle_block.1.transformer_blocks.0.attn2.to_v.weight",
-    vb: "middle_block.1.transformer_blocks.0.attn2.to_v.bias",
+    vb: None,
     out: ConvKeys {
         weight: "middle_block.1.transformer_blocks.0.attn2.to_out.0.weight",
         bias: "middle_block.1.transformer_blocks.0.attn2.to_out.0.bias",
