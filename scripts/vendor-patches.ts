@@ -43,6 +43,7 @@ import { argument } from "@optique/core/primitives";
 import { choice } from "@optique/core/valueparser";
 import { join, sep } from "node:path";
 import { dryRunFlag, runCli } from "./lib/cli";
+import { acquireVendorSyncLock } from "./lib/vendor-sync-lock";
 import { applyPatchBytes, type GitResult, planCratePatch } from "./vendor-patch-bytes";
 
 const ROOT = join(import.meta.dir, "..");
@@ -810,6 +811,7 @@ try {
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }
+acquireVendorSyncLock(ROOT);
 
 // Entries are relative to vendor_patches/; an absolute path is used literally.
 const files = manifest.patches.map((n) => (n.startsWith("/") ? n : join(PATCHES_DIR, n)));
