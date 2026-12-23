@@ -154,6 +154,15 @@ impl CachedState {
 
 /// One cached prompt prefix: the exact tokens, the COW state positioned after
 /// them and the last token's logits.
+///
+/// Rewind contract: an entry is only stored after a forward prefill that
+/// committed exactly `tokens.len()` tokens ([`PrefixCache::put`]), and reuse
+/// only extends that state forward. Sliding-window retention, recurrent
+/// checkpoints and the rewind journal are therefore a pure function of the
+/// committed token count - identical to a fresh prefill of the same prefix -
+/// so any rewind a fresh state performs exactly, the reused state performs
+/// exactly too. A state whose length disagrees with its token list is never
+/// served ([`Self::reusable_prefix`]).
 #[derive(Debug)]
 struct PrefixEntry {
     identity: PrefixIdentity,
@@ -191,16 +200,28 @@ struct PrefixReuse {
 
 /// Cumulative prefix-reuse counters reported by
 /// [`AshLlmPipeline::prefix_cache_stats`].
+///
+/// Every counter is monotonic over a cache lifetime except
+/// [`Self::bytes_resident`], which is a gauge of the entry currently held;
+/// [`AshLlmPipeline::clear_prefix_cache`] resets the whole record.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrefixCacheStats {
     /// Requests that started from a cached prefix.
     pub hits: u64,
     /// Requests that prefilled from scratch.
     pub misses: u64,
+    /// Prefixes admitted into the cache.
+    pub stores: u64,
+    /// Cached prefixes dropped because a store exceeded the byte budget.
+    pub evictions: u64,
     /// Prompt tokens served from cached state instead of prefill.
     pub reused_tokens: u64,
     /// State bytes those reused tokens had already paid for.
     pub reused_bytes: u64,
+    /// Bytes held by the cached prefix right now (0 when empty).
+    pub bytes_resident: u64,
+    /// Largest [`Self::bytes_resident`] ever reached.
+    pub bytes_high_water: u64,
 }
 
 /// Bounded store of at most one prompt prefix (explicit byte budget).
@@ -245,7 +266,13 @@ impl PrefixCache {
     }
 
     /// Replace the cached prefix when `state` covers exactly `tokens` and
-    /// fits the byte budget; otherwise the cache stays empty.
+    /// fits the byte budget.
+    ///
+    /// Single-slot policy, preserved from the first implementation: the
+    /// newest prefix wins. A store that cannot fit evicts the held entry
+    /// (and counts one eviction) instead of keeping a stale smaller one -
+    /// exact-prefix matching makes an old entry unlikely to ever hit again,
+    /// while a rejected store must leave the accounting honest either way.
     fn put(
         &mut self,
         identity: PrefixIdentity,
@@ -262,7 +289,10 @@ impl PrefixCache {
             return;
         };
         if bytes > self.budget_bytes {
-            self.entry = None;
+            if self.entry.take().is_some() {
+                self.stats.evictions = self.stats.evictions.saturating_add(1);
+            }
+            self.stats.bytes_resident = 0;
             return;
         }
         self.entry = Some(PrefixEntry {
@@ -272,6 +302,9 @@ impl PrefixCache {
             logits,
             bytes,
         });
+        self.stats.stores = self.stats.stores.saturating_add(1);
+        self.stats.bytes_resident = bytes;
+        self.stats.bytes_high_water = self.stats.bytes_high_water.max(bytes);
     }
 }
 
@@ -1012,6 +1045,7 @@ impl AshLlmPipeline {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.budget_bytes = budget_bytes;
         cache.entry = None;
+        cache.stats.bytes_resident = 0;
         self
     }
 
@@ -1276,7 +1310,8 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::{
-        ASH_LLM_ARCHES, AshLlmOptions, CachedState, PrefixCache, PrefixIdentity, Qwen4Session,
+        ASH_LLM_ARCHES, AshLlmOptions, CachedState, PrefixCache, PrefixEntry, PrefixIdentity,
+        Qwen4Session,
     };
     use crate::llm::qwen4::{self, Qwen4State, loader::Qwen4Model};
     use crate::llm::qwen35::Qwen35KvDtype;
@@ -1507,5 +1542,168 @@ mod tests {
         let fresh_logits = qwen4::project_logits(&expected, &geometry, &weights).expect("logits");
         let reused_logits = qwen4::project_logits(&reused, &geometry, &weights).expect("logits");
         assert_eq!(fresh_logits, reused_logits);
+    }
+
+    #[test]
+    fn prefix_cache_never_serves_a_state_that_does_not_cover_its_tokens() {
+        let geometry = qwen4::tests::geometry();
+        let weights = qwen4::tests::dense_weights(&geometry);
+        let cancel = RequestCancel::new();
+        let mut state = Qwen4State::new(&geometry, &weights).expect("state");
+        state
+            .decode_token(1, &geometry, &weights, &cancel)
+            .expect("decode");
+        let bytes = state.bytes().expect("bytes");
+        let identity = PrefixIdentity(11);
+        let mut cache = PrefixCache {
+            budget_bytes: 256 * 1024 * 1024,
+            ..PrefixCache::default()
+        };
+        cache.entry = Some(PrefixEntry {
+            identity,
+            tokens: vec![1, 2],
+            state: CachedState::Qwen4(state),
+            logits: vec![0.5],
+            bytes,
+        });
+        assert!(
+            cache.take(identity, &[1, 2]).is_none(),
+            "a state shorter than its token list is a miss, never a wrong-state hit"
+        );
+        assert_eq!(cache.stats.hits, 0);
+        assert_eq!(cache.stats.misses, 1);
+    }
+
+    #[test]
+    fn prefix_cache_budget_evicts_and_counts() {
+        let geometry = qwen4::tests::geometry();
+        let weights = qwen4::tests::dense_weights(&geometry);
+        let cancel = RequestCancel::new();
+        let state = |tokens: &[u32]| {
+            let mut state = Qwen4State::new(&geometry, &weights).expect("state");
+            for &token in tokens {
+                state
+                    .decode_token(token, &geometry, &weights, &cancel)
+                    .expect("decode");
+            }
+            state
+        };
+        let identity = PrefixIdentity(3);
+        let small = state(&[1, 2]);
+        let small_bytes = small.bytes().expect("bytes");
+        let mut cache = PrefixCache {
+            budget_bytes: small_bytes,
+            ..PrefixCache::default()
+        };
+        cache.put(identity, &[1, 2], CachedState::Qwen4(small), vec![0.0]);
+        assert_eq!(cache.stats.stores, 1);
+        assert_eq!(cache.stats.evictions, 0);
+        assert_eq!(cache.stats.bytes_resident, small_bytes);
+        assert_eq!(cache.stats.bytes_high_water, small_bytes);
+        assert_eq!(
+            cache.take(identity, &[1, 2]).map(|reuse| reuse.prefix),
+            Some(2)
+        );
+
+        // Shrink the budget, then store something that cannot fit: the held
+        // entry is evicted, the gauges stay honest, the high-water mark holds.
+        cache.budget_bytes = 1;
+        cache.put(
+            identity,
+            &[1, 2, 3],
+            CachedState::Qwen4(state(&[1, 2, 3])),
+            Vec::new(),
+        );
+        assert!(cache.entry.is_none());
+        assert_eq!(cache.stats.stores, 1);
+        assert_eq!(cache.stats.evictions, 1);
+        assert_eq!(cache.stats.bytes_resident, 0);
+        assert_eq!(cache.stats.bytes_high_water, small_bytes);
+        assert_eq!(cache.stats.hits, 1);
+        assert_eq!(cache.stats.misses, 0);
+
+        // A store that fits again raises the gauge and the high-water mark.
+        cache.budget_bytes = u64::MAX;
+        let large = state(&[1, 2, 3, 4]);
+        let large_bytes = large.bytes().expect("bytes");
+        assert!(large_bytes > small_bytes);
+        cache.put(
+            identity,
+            &[1, 2, 3, 4],
+            CachedState::Qwen4(large),
+            vec![0.0],
+        );
+        assert_eq!(cache.stats.stores, 2);
+        assert_eq!(cache.stats.evictions, 1);
+        assert_eq!(cache.stats.bytes_resident, large_bytes);
+        assert_eq!(cache.stats.bytes_high_water, large_bytes);
+
+        // An over-budget store into an empty slot evicts nothing.
+        let mut empty = PrefixCache {
+            budget_bytes: 0,
+            ..PrefixCache::default()
+        };
+        empty.put(identity, &[4], CachedState::Qwen4(state(&[4])), Vec::new());
+        assert_eq!(empty.stats.stores, 0);
+        assert_eq!(empty.stats.evictions, 0);
+        assert_eq!(empty.stats.bytes_resident, 0);
+        assert_eq!(empty.stats.bytes_high_water, 0);
+    }
+
+    #[test]
+    fn prefix_reuse_then_rewind_matches_fresh_prefill() {
+        let geometry = qwen4::tests::geometry();
+        let weights = qwen4::tests::dense_weights(&geometry);
+        let cancel = RequestCancel::new();
+        let prompt = [1_u32, 2, 3, 4];
+        let split = 2_usize;
+        let target = 3_usize;
+
+        let mut fresh = Qwen4State::new(&geometry, &weights).expect("state");
+        for &token in &prompt {
+            fresh
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        fresh.rewind(target).expect("fresh rewind");
+        let fresh_row = fresh
+            .decode_token(prompt[target], &geometry, &weights, &cancel)
+            .expect("decode");
+
+        let mut prefix = Qwen4State::new(&geometry, &weights).expect("state");
+        for &token in &prompt[..split] {
+            prefix
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        let identity = PrefixIdentity(4);
+        let mut cache = PrefixCache {
+            budget_bytes: 256 * 1024 * 1024,
+            ..PrefixCache::default()
+        };
+        cache.put(
+            identity,
+            &prompt[..split],
+            CachedState::Qwen4(prefix),
+            Vec::new(),
+        );
+        let reuse = cache.take(identity, &prompt).expect("prefix hit");
+        let CachedState::Qwen4(mut reused) = reuse.state else {
+            panic!("qwen4 entry");
+        };
+        for &token in &prompt[split..] {
+            reused
+                .decode_token(token, &geometry, &weights, &cancel)
+                .expect("decode");
+        }
+        reused.rewind(target).expect("reused rewind");
+        assert_eq!(reused.len(), target);
+        let reused_row = reused
+            .decode_token(prompt[target], &geometry, &weights, &cancel)
+            .expect("decode");
+        assert_eq!(
+            fresh_row, reused_row,
+            "rewind after prefix reuse is bit-exact with a fresh prefill"
+        );
     }
 }
