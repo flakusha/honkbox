@@ -503,6 +503,28 @@ pub struct TensorStats {
     pub upload_time: Duration,
     /// Time spent inside backend readbacks.
     pub readback_time: Duration,
+    /// Cumulative allocations (monotonic).
+    pub alloc_count: u64,
+    /// Cumulative frees (monotonic).
+    pub free_count: u64,
+    /// Allocations that reused a freed slot.
+    pub reuse_count: u64,
+    /// Cumulative evictions (monotonic).
+    pub evict_count: u64,
+    /// Resident reuse hits (zeroed until a spill/cache tier exists).
+    pub hit_count: u64,
+    /// Residency misses (zeroed until a spill/cache tier exists).
+    pub miss_count: u64,
+    /// Live resident bytes (mirrors `device_bytes`).
+    pub bytes_resident: u64,
+    /// Peak live resident bytes.
+    pub bytes_high_water: u64,
+    /// Cumulative bytes freed or evicted.
+    pub bytes_freed: u64,
+    /// Cumulative transfer bytes (uploads + readbacks).
+    pub transfer_bytes: u64,
+    /// Spill bytes (zeroed until a spill tier exists).
+    pub spill_bytes: u64,
 }
 
 /// A live tensor region. Handles are generation-checked and request-scoped.
@@ -614,7 +636,7 @@ impl<B: TensorBackend> TensorStore<B> {
         let region = self.allocator.allocate(size)?;
         let generation = self.generation;
         self.generation = self.generation.wrapping_add(1);
-        let slot = if let Some(index) = self.free_slots.pop() {
+        let (slot, reused_slot) = if let Some(index) = self.free_slots.pop() {
             let slot = &mut self.slots[usize::try_from(index).expect("slot index fits usize")];
             *slot = Slot {
                 name: spec.name,
@@ -623,7 +645,7 @@ impl<B: TensorBackend> TensorStore<B> {
                 alive: true,
                 meta,
             };
-            index
+            (index, true)
         } else {
             let index = u32::try_from(self.slots.len())
                 .map_err(|_| VkError::Device("tensor slot count overflow".into()))?;
@@ -634,10 +656,16 @@ impl<B: TensorBackend> TensorStore<B> {
                 alive: true,
                 meta,
             });
-            index
+            (index, false)
         };
         self.stats.allocations = self.stats.allocations.saturating_add(1);
+        self.stats.alloc_count = self.stats.alloc_count.saturating_add(1);
+        if reused_slot {
+            self.stats.reuse_count = self.stats.reuse_count.saturating_add(1);
+        }
         self.stats.device_bytes = self.stats.device_bytes.saturating_add(region.size);
+        self.stats.bytes_resident = self.stats.device_bytes;
+        self.stats.bytes_high_water = self.stats.bytes_high_water.max(self.stats.bytes_resident);
         Ok(TensorHandle {
             slot,
             generation,
@@ -656,6 +684,7 @@ impl<B: TensorBackend> TensorStore<B> {
         self.stats.upload_time += started.elapsed();
         self.stats.uploads = self.stats.uploads.saturating_add(1);
         self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(len);
+        self.stats.transfer_bytes = self.stats.transfer_bytes.saturating_add(len);
         self.stats.peak_transfer_bytes = self.stats.peak_transfer_bytes.max(len);
         Ok(())
     }
@@ -674,6 +703,7 @@ impl<B: TensorBackend> TensorStore<B> {
         self.stats.readback_time += started.elapsed();
         self.stats.readbacks = self.stats.readbacks.saturating_add(1);
         self.stats.readback_bytes = self.stats.readback_bytes.saturating_add(len);
+        self.stats.transfer_bytes = self.stats.transfer_bytes.saturating_add(len);
         self.stats.peak_transfer_bytes = self.stats.peak_transfer_bytes.max(len);
         Ok(bytes)
     }
@@ -703,6 +733,7 @@ impl<B: TensorBackend> TensorStore<B> {
             done += chunk;
             self.stats.uploads = self.stats.uploads.saturating_add(1);
             self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(range.size);
+            self.stats.transfer_bytes = self.stats.transfer_bytes.saturating_add(range.size);
             self.stats.peak_transfer_bytes = self.stats.peak_transfer_bytes.max(range.size);
         }
         self.stats.upload_time += started.elapsed();
@@ -733,6 +764,7 @@ impl<B: TensorBackend> TensorStore<B> {
             bytes.extend_from_slice(&self.backend.readback(range.offset, chunk)?);
             self.stats.readbacks = self.stats.readbacks.saturating_add(1);
             self.stats.readback_bytes = self.stats.readback_bytes.saturating_add(range.size);
+            self.stats.transfer_bytes = self.stats.transfer_bytes.saturating_add(range.size);
             self.stats.peak_transfer_bytes = self.stats.peak_transfer_bytes.max(range.size);
         }
         self.stats.readback_time += started.elapsed();
@@ -747,7 +779,24 @@ impl<B: TensorBackend> TensorStore<B> {
         let index = usize::try_from(handle.slot).expect("slot index fits usize");
         self.slots[index].alive = false;
         self.stats.device_bytes = self.stats.device_bytes.saturating_sub(region.size);
+        self.stats.bytes_resident = self.stats.device_bytes;
+        self.stats.bytes_freed = self.stats.bytes_freed.saturating_add(region.size);
         self.stats.frees = self.stats.frees.saturating_add(1);
+        self.stats.free_count = self.stats.free_count.saturating_add(1);
+        self.free_slots.push(handle.slot);
+        Ok(())
+    }
+
+    /// Evict a live region. Like [`Self::free`], but counted as an eviction.
+    pub fn evict(&mut self, handle: TensorHandle) -> Result<(), VkError> {
+        let region = self.resolve(handle)?;
+        self.allocator.free(region)?;
+        let index = usize::try_from(handle.slot).expect("slot index fits usize");
+        self.slots[index].alive = false;
+        self.stats.device_bytes = self.stats.device_bytes.saturating_sub(region.size);
+        self.stats.bytes_resident = self.stats.device_bytes;
+        self.stats.bytes_freed = self.stats.bytes_freed.saturating_add(region.size);
+        self.stats.evict_count = self.stats.evict_count.saturating_add(1);
         self.free_slots.push(handle.slot);
         Ok(())
     }
@@ -857,6 +906,7 @@ impl<B: TensorBackend> TensorStore<B> {
                 if self.allocator.free(slot.region).is_ok() {
                     self.stats.device_bytes =
                         self.stats.device_bytes.saturating_sub(slot.region.size);
+                    self.stats.bytes_resident = self.stats.device_bytes;
                 }
                 self.slots[index].alive = false;
             }

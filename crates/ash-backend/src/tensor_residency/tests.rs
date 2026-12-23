@@ -509,3 +509,141 @@ fn binding_ranges_chunk_exactly_or_refuse_the_limit() {
         })
     ));
 }
+
+#[test]
+fn counters_track_alloc_reuse_free_evict_and_transfers() {
+    let (mut store, _) = store();
+    let first = store
+        .allocate(TensorSpec::new("first", 128))
+        .expect("first");
+    let stats = store.stats();
+    assert_eq!(stats.alloc_count, 1);
+    assert_eq!(stats.allocations, 1);
+    assert_eq!(stats.reuse_count, 0);
+    assert_eq!(stats.free_count, 0);
+    assert_eq!(stats.evict_count, 0);
+    assert_eq!(stats.hit_count, 0);
+    assert_eq!(stats.miss_count, 0);
+    assert_eq!(stats.spill_bytes, 0);
+    assert_eq!(stats.bytes_resident, 256);
+    assert_eq!(stats.device_bytes, stats.bytes_resident);
+    assert_eq!(stats.bytes_high_water, 256);
+
+    let second = store
+        .allocate(TensorSpec::new("second", 128))
+        .expect("second");
+    assert_eq!(store.stats().alloc_count, 2);
+    assert_eq!(store.stats().bytes_resident, 512);
+    assert_eq!(store.stats().bytes_high_water, 512);
+
+    store.free(first).expect("free first");
+    let stats = store.stats();
+    assert_eq!(stats.free_count, 1);
+    assert_eq!(stats.frees, 1);
+    assert_eq!(stats.bytes_freed, 256);
+    assert_eq!(stats.bytes_resident, 256);
+    assert_eq!(stats.bytes_high_water, 512);
+
+    let reused = store
+        .allocate(TensorSpec::new("reused", 128))
+        .expect("reused");
+    let stats = store.stats();
+    assert_eq!(stats.alloc_count, 3);
+    assert_eq!(stats.reuse_count, 1);
+    assert_eq!(stats.bytes_resident, 512);
+    assert_eq!(stats.bytes_high_water, 512);
+
+    store.upload(reused, &[9_u8; 64]).expect("upload");
+    let _ = store.readback(reused, 64).expect("readback");
+    let stats = store.stats();
+    assert_eq!(stats.transfer_bytes, 128);
+    assert_eq!(
+        stats.upload_bytes + stats.readback_bytes,
+        stats.transfer_bytes
+    );
+
+    store.evict(reused).expect("evict reused");
+    let stats = store.stats();
+    assert_eq!(stats.evict_count, 1);
+    assert_eq!(stats.bytes_freed, 512);
+    assert_eq!(stats.bytes_resident, 256);
+    assert!(matches!(
+        store.upload(reused, &[1]),
+        Err(VkError::Device(message)) if message.contains("already freed")
+    ));
+
+    store.free(second).expect("free second");
+    let stats = store.stats();
+    assert_eq!(stats.free_count, 2);
+    assert_eq!(stats.evict_count, 1);
+    assert_eq!(stats.bytes_freed, 768);
+    assert_eq!(stats.bytes_resident, 0);
+    assert_eq!(stats.bytes_high_water, 512);
+}
+
+#[test]
+fn bytes_high_water_tracks_peak_resident_bytes() {
+    let (mut store, _) = store();
+    let a = store.allocate(TensorSpec::new("a", 256)).expect("a");
+    let b = store.allocate(TensorSpec::new("b", 256)).expect("b");
+    let c = store.allocate(TensorSpec::new("c", 256)).expect("c");
+    assert_eq!(store.stats().bytes_resident, 768);
+    assert_eq!(store.stats().bytes_high_water, 768);
+
+    store.free(b).expect("free b");
+    assert_eq!(store.stats().bytes_resident, 512);
+    assert_eq!(store.stats().bytes_high_water, 768);
+
+    let d = store.allocate(TensorSpec::new("d", 256)).expect("d");
+    assert_eq!(store.stats().bytes_resident, 768);
+    assert_eq!(store.stats().bytes_high_water, 768);
+
+    store.free(a).expect("free a");
+    store.free(c).expect("free c");
+    store.free(d).expect("free d");
+    assert_eq!(store.stats().bytes_resident, 0);
+    assert_eq!(store.stats().bytes_high_water, 768);
+}
+
+#[test]
+fn over_budget_alloc_refuses_with_named_capability_and_bytes() {
+    let (mut store, recorder) = store();
+    let error = store
+        .allocate(TensorSpec::new("too-big", 8192))
+        .expect_err("over budget");
+    assert!(matches!(
+        error,
+        VkError::InsufficientCapacity {
+            capability: "tensorPoolFreeBytes",
+            required: 8192,
+            available: 4096
+        }
+    ));
+    let stats = store.stats();
+    assert_eq!(stats.alloc_count, 0);
+    assert_eq!(stats.bytes_resident, 0);
+    assert_eq!(stats.bytes_high_water, 0);
+    assert_eq!(recorder.0.borrow().uploads.len(), 0);
+}
+
+#[test]
+fn generation_invalidation_still_rejects_stale_handle_after_counter_changes() {
+    let (mut store, _) = store();
+    let handle = store
+        .allocate_typed(TensorSpec::new("weight", 64), StorageDtype::F32, 16)
+        .expect("typed region");
+    let meta = store.meta(handle).expect("meta").expect("typed");
+    let identity = TensorIdentity::new("weight", meta.generation());
+    assert_eq!(store.find(identity), Some(handle));
+
+    let bumped = store.invalidate(handle).expect("invalidate");
+    assert!(store.meta(handle).is_err(), "old handle is stale");
+    assert_eq!(store.find(identity), None, "old generation misses");
+    let fresh = store.meta(bumped).expect("meta").expect("typed");
+    assert_eq!(
+        store.find(TensorIdentity::new("weight", fresh.generation())),
+        Some(bumped)
+    );
+    assert_eq!(store.stats().alloc_count, 1);
+    assert_eq!(store.stats().bytes_resident, 256);
+}
