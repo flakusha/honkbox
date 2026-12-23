@@ -1,6 +1,8 @@
 //! Request-local KV/recurrent storage, exact rewind and attention dispatch.
 
-use super::mask::{AdditiveMask, MaskMode, TokenPosition, build_mask};
+use super::mask::{
+    AdditiveMask, MaskMode, TokenPosition, build_mask, build_mask_rows, mask_block_rows,
+};
 use super::plan::{
     LayerPlan, MatrixPlan, RecurrentPlan, StatePlan, checked_add, checked_mul, error, nonzero,
     u32_shape,
@@ -993,7 +995,8 @@ impl SequenceState {
         self.attend_impl(layer, query_start, query, mode, attention, cancel, || {})
     }
 
-    #[allow(clippy::too_many_arguments)]
+    // Flat dispatch ladder: one block loop over bounded mask rows.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn attend_impl(
         &self,
         layer: &str,
@@ -1018,9 +1021,10 @@ impl SequenceState {
         let query_len = query.len() / per_token;
         check_cancel_boundary(query_start, query_len, self.len(), "attend", layer)?;
         require_values(query, query.len(), "attend", layer, "query")?;
-        let mask = self.mask(layer, query_start, query_len, mode)?;
+        let queries = &self.positions[query_start..query_start + query_len];
         let views = self.attention_views(layer)?;
         let key_len = views.positions.len();
+        let block_rows = mask_block_rows(key_len);
         let output_len = checked_mul(query_len, plan.query_heads, "attend", layer, "output")?
             .checked_mul(plan.value_dim)
             .ok_or_else(|| error("attend", layer, "output", "element count overflow"))?;
@@ -1074,26 +1078,40 @@ impl SequenceState {
                     }
                 }
             }
-            let shape = AttentionShape {
-                seq_q: query_len,
-                seq_k: key_len,
-                head_dim: plan.head_dim,
-                value_dim: plan.value_dim,
-                heads: plan.group_size(),
-            };
-            let group_output = attention
-                .run_masked(&q_group, &k_t, &v_group, shape, Some(&mask.values))
-                .map_err(|failure| {
-                    LlmError::Decode(format!(
-                        "state attend: layer '{layer}': attention {failure}"
-                    ))
-                })?;
-            for token in 0..query_len {
-                for head in 0..plan.group_size() {
-                    let src = (token * plan.group_size() + head) * plan.value_dim;
-                    let dst = (token * plan.query_heads + first_query_head + head) * plan.value_dim;
-                    output[dst..dst + plan.value_dim]
-                        .copy_from_slice(&group_output[src..src + plan.value_dim]);
+            let group_stride = plan.group_size() * plan.head_dim;
+            for row_start in (0..query_len).step_by(block_rows) {
+                check_cancel(cancel)?;
+                let rows = block_rows.min(query_len - row_start);
+                let mask = build_mask_rows(
+                    plan,
+                    queries,
+                    &views.positions,
+                    mode,
+                    row_start..row_start + rows,
+                )?;
+                let shape = AttentionShape {
+                    seq_q: rows,
+                    seq_k: key_len,
+                    head_dim: plan.head_dim,
+                    value_dim: plan.value_dim,
+                    heads: plan.group_size(),
+                };
+                let q_block = &q_group[row_start * group_stride..(row_start + rows) * group_stride];
+                let group_output = attention
+                    .run_masked(q_block, &k_t, &v_group, shape, Some(&mask))
+                    .map_err(|failure| {
+                        LlmError::Decode(format!(
+                            "state attend: layer '{layer}': attention {failure}"
+                        ))
+                    })?;
+                for row in 0..rows {
+                    for head in 0..plan.group_size() {
+                        let src = (row * plan.group_size() + head) * plan.value_dim;
+                        let dst = ((row_start + row) * plan.query_heads + first_query_head + head)
+                            * plan.value_dim;
+                        output[dst..dst + plan.value_dim]
+                            .copy_from_slice(&group_output[src..src + plan.value_dim]);
+                    }
                 }
             }
         }
@@ -1471,9 +1489,10 @@ impl SequenceState {
                 name,
                 "value views",
             )?;
+            let mask_rows = u64::try_from(mask_block_rows(visible)).expect("block rows fit u64");
             scratch = add_bytes(
                 scratch,
-                query * keys * size_of::<f32>() as u64,
+                query.min(mask_rows) * keys * size_of::<f32>() as u64,
                 name,
                 "mask",
             )?;

@@ -46,11 +46,15 @@ pub const ARCHITECTURE: &str = "qwen35";
 pub const TOKENIZER_ASSET_KEY: &str = "honkbox.ash.tokenizer";
 /// Metadata key holding the tokenizer metadata JSON.
 pub const TOKENIZER_METADATA_KEY: &str = "honkbox.ash.tokenizer_metadata";
-/// Largest `max_tokens` admitted; the reference state keeps exact per-token
-/// rewind snapshots, so a 262144-token native context is not a usable cap here.
-// The attention state addressable mask is `context^2` u32 elements, so the
-// cap keeps `context * context` below `u32::MAX` (mirrors the qwen4 loader).
-pub const MAX_CONTEXT_TOKENS: usize = (1 << 16) - 1;
+/// Largest `max_tokens` admitted.
+///
+/// Attention consumes the causal mask in bounded row blocks (at most
+/// `MASK_BLOCK_ELEMENTS` f32 per block) instead of materializing a
+/// `context^2` matrix, and recurrent rewind retains sparse checkpoints plus a
+/// short per-token window, so neither cost is quadratic in context. The cap is
+/// a working-set budget for the remaining linear KV/scratch growth, not a u32
+/// overflow limit.
+pub const MAX_CONTEXT_TOKENS: usize = 1 << 18;
 
 /// Why a Q8_0 projection tensor cannot stay on the packed kernel path and is
 /// dequantized to f32 instead.
