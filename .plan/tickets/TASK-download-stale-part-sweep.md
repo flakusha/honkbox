@@ -98,3 +98,14 @@ Status remains `in-progress`: acceptance box `bun run test:server` (`:36`) is le
   `tree/fix-bughunt-2026-12-18`). Fixing it belongs to that lane, not this one.
 - Logs: `.tmp/gates-wave9/test-server-retry2.log`,
   `.tmp/gates-wave9/discovery-inference-checksum.log`. Box `:36` stays unticked.
+
+## Verified (2026-12-23)
+
+Scoped gates green in `tree/ironout-2026-12-23` (branch `ironout-2026-12-23`, base master `42d509da`), `CARGO_TARGET_DIR=/tmp/honkbox/cargo-ironout`:
+
+| Gate | Exit | Result |
+|---|---|---|
+| `cargo test --locked -p honkbox-server --bin honkbox downloads` | 0 | 108 passed, 0 failed, 767 filtered |
+| `cargo test --locked -p honkbox-server --bin honkbox downloads::sidecars` | 0 | 9 passed, 0 failed, 866 filtered (includes the sweep fixtures) |
+
+The broad acceptance box at `:36` (`bun run test:server` green) stays UNTICKED: the full server suite is red on unrelated pre-existing `discovery_inference` checksum-admission failures documented in `## Suite blocker (2026-12-19)`, not on the `.part` sweep. No resume fixture regressed in the scoped suites.

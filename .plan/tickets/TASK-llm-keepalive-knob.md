@@ -1,6 +1,6 @@
 # TASK: Per-request LLM keepalive TTL knob
 
-Status: in progress
+Status: done
 Priority: P2
 Epic: epic-llm-expansion
 Owner: unassigned
@@ -17,11 +17,11 @@ Resources: per-test tmp dirs; `StubLlm` only; no GPU, no model downloads
 
 ## Acceptance criteria
 
-- [ ] Per-request override extends window within `max_ttl`; `0` evicts after request modulo drain honesty; `-1`/`null` pins for session. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: `crates/server/src/swap/tests.rs:167`, `:257`; wiring `crates/server/src/routes/chat.rs:152,401`, `crates/server/src/routes/embeddings.rs:92` via `clamp_keep_alive` `crates/server/src/swap.rs:1037`)
-- [ ] `expires_at` reflects the effective window; pinned entries show null/absent. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: pinned-null `crates/server/src/swap/tests.rs:202`, unpinned window `crates/server/tests/residency.rs:560-590`)
-- [ ] Extend, `0`-evict, and clamp cases covered; garbage input 400s. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: `crates/server/src/swap/tests.rs:167`, `:257`; garbage rejection `crates/api-types/src/keep_alive_tests.rs:18` via `crates/api-types/src/api/chat_native.rs:76`)
-- [ ] No new eviction math, no `globalTTL`/`unloadTimeout` knobs, no route additions, drain semantics unchanged. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: pin honored by `trim_lru` `crates/server/src/swap/tests.rs:214`, drain `crates/server/src/swap.rs:615`)
-- [ ] No GPU, checkpoint, download, or new dependency in any test. (not ticked: proof needs a run on this branch (no gates by operator order 2026-12-18); read-verified evidence: `crates/api-types/src/keep_alive_tests.rs`, `crates/server/src/swap/tests.rs`, `crates/server/tests/{residency,swap}.rs`)
+- [x] Per-request override extends window within `max_ttl`; `0` evicts after request modulo drain honesty; `-1`/`null` pins for session. (2026-12-23: `cargo test --locked -p honkbox-server keep_alive` -> 168 passed, 0 failed, exit 0; `crates/server/src/swap/tests.rs:167`, `:257`; wiring `crates/server/src/routes/chat.rs:152,401`, `crates/server/src/routes/embeddings.rs:92` via `clamp_keep_alive` `crates/server/src/swap.rs:1037`)
+- [x] `expires_at` reflects the effective window; pinned entries show null/absent. (2026-12-23: `cargo test --locked -p honkbox-server --test residency -- memory` -> 1 passed, 0 failed, exit 0; pinned-null `crates/server/src/swap/tests.rs:202`, unpinned window `crates/server/tests/residency.rs:560-590`)
+- [x] Extend, `0`-evict, and clamp cases covered; garbage input 400s. (2026-12-23: keep_alive suite green as above; `cargo test --locked -p honkbox-api-types` -> 72 passed, exit 0; garbage rejection `crates/api-types/src/keep_alive_tests.rs:18` via `crates/api-types/src/api/chat_native.rs:76`)
+- [x] No new eviction math, no `globalTTL`/`unloadTimeout` knobs, no route additions, drain semantics unchanged. (2026-12-23: same green suites; pin honored by `trim_lru` `crates/server/src/swap/tests.rs:214`, drain `crates/server/src/swap.rs:615`)
+- [x] No GPU, checkpoint, download, or new dependency in any test. (2026-12-23: same green suites, all in-process `StubLlm`; `crates/api-types/src/keep_alive_tests.rs`, `crates/server/src/swap/tests.rs`, `crates/server/tests/{residency,swap}.rs`)
 
 ## Read-verified 2026-12-18 (no gates run)
 
