@@ -89,6 +89,154 @@ pub struct Qwen35LoadStats {
     pub kquant_projection_fallbacks: usize,
 }
 
+/// How packed (direct-kernel) quant weights are selected while loading.
+///
+/// Set by `HONKBOX_ASH_QUANT_MODE`; [`Auto`](Self::Auto) is the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuantMode {
+    /// Keep a projection packed when its dtype and shader feature are
+    /// available, otherwise decode it once to f32 at load.
+    #[default]
+    Auto,
+    /// Require the packed kernel: fail the load when it is unavailable
+    /// instead of silently decoding.
+    Force,
+    /// Always decode to f32, for A/B comparison against the packed path.
+    Off,
+}
+
+impl QuantMode {
+    /// Environment variable that overrides the mode.
+    pub const ENV: &str = "HONKBOX_ASH_QUANT_MODE";
+
+    /// Parse `auto`, `force` or `off` (case-insensitive, trimmed).
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "force" => Some(Self::Force),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    fn from_env() -> Result<Self, LlmError> {
+        match std::env::var(Self::ENV) {
+            Ok(value) => Self::parse(&value).ok_or_else(|| {
+                LlmError::Load(format!(
+                    "ash-llm: {}={value:?} is not one of auto|force|off",
+                    Self::ENV
+                ))
+            }),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
+            Err(error) => Err(LlmError::Load(format!("ash-llm: {}: {error}", Self::ENV))),
+        }
+    }
+}
+
+/// Whether one projection keeps its packed bytes or decodes to f32.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackedChoice {
+    /// Keep packed bytes for the direct kernel.
+    Packed,
+    /// Decode to the f32 reference layout at load.
+    Reference,
+}
+
+/// Why [`QuantMode::Force`] could not keep a projection packed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackedUnavailable {
+    /// The dtype has no packed kernel (only Q8_0/Q4_K/Q5_K/Q6_K do).
+    UnsupportedDtype,
+    /// The dtype's shader feature is not compiled in.
+    ShaderDisabled,
+}
+
+/// Whether the shader feature for a packed dtype is compiled in.
+///
+/// Q8_0 has no optional feature (its kernel always builds with the matmul
+/// module); the K-quant kernels are gated by `shader-q4k`/`q5k`/`q6k`.
+// The `matches!` rewrite would drop the per-dtype shader feature gating.
+#[allow(clippy::match_like_matches_macro)]
+fn packed_shader_available(dtype: u32) -> bool {
+    match dtype {
+        8 => true,
+        12 => cfg!(feature = "shader-q4k"),
+        13 => cfg!(feature = "shader-q5k"),
+        14 => cfg!(feature = "shader-q6k"),
+        _ => false,
+    }
+}
+
+/// Select the packed kernel for `dtype` under `mode`.
+///
+/// Deterministic and GPU-free: `shader_available` is whether the dtype's
+/// shader feature is compiled in. [`QuantMode::Auto`] packs only when the
+/// dtype has a kernel and its shader is available; [`QuantMode::Force`]
+/// returns [`PackedUnavailable`] instead of decoding; [`QuantMode::Off`]
+/// always decodes.
+///
+/// # Errors
+///
+/// [`PackedUnavailable`] when `mode` is [`QuantMode::Force`] and the dtype or
+/// its shader feature is unavailable.
+pub fn select_packed(
+    dtype: u32,
+    mode: QuantMode,
+    shader_available: bool,
+) -> Result<PackedChoice, PackedUnavailable> {
+    if mode == QuantMode::Off {
+        return Ok(PackedChoice::Reference);
+    }
+    if packed_block(dtype).is_none() {
+        return match mode {
+            QuantMode::Force => Err(PackedUnavailable::UnsupportedDtype),
+            _ => Ok(PackedChoice::Reference),
+        };
+    }
+    if !shader_available {
+        return match mode {
+            QuantMode::Force => Err(PackedUnavailable::ShaderDisabled),
+            _ => Ok(PackedChoice::Reference),
+        };
+    }
+    Ok(PackedChoice::Packed)
+}
+
+/// Whether tensor `name` of ggml `dtype` stays packed under [`QuantMode`].
+///
+/// `Ok(false)` means the mode decodes it to f32 at load (never per token).
+fn packed_enabled(path: &Path, name: &str, dtype: u32) -> Result<bool, LlmError> {
+    let mode = QuantMode::from_env()?;
+    match select_packed(dtype, mode, packed_shader_available(dtype)) {
+        Ok(PackedChoice::Packed) => Ok(true),
+        Ok(PackedChoice::Reference) => Ok(false),
+        Err(reason) => {
+            let kernel = match dtype {
+                8 => "q8_0",
+                13 => "q5_k",
+                14 => "q6_k",
+                _ => "q4_k",
+            };
+            let detail = match reason {
+                PackedUnavailable::UnsupportedDtype => {
+                    format!("no packed {kernel} kernel for dtype {dtype}")
+                }
+                PackedUnavailable::ShaderDisabled => {
+                    format!("shader feature for {kernel} is not compiled in")
+                }
+            };
+            Err(load_error(
+                path,
+                format!(
+                    "tensor '{name}' requires the packed {kernel} kernel ({detail}) but {}=force",
+                    QuantMode::ENV
+                ),
+            ))
+        }
+    }
+}
+
 /// Geometry and f32 weights of one loaded dense Qwen3.5 reference.
 #[derive(Debug)]
 pub struct Qwen35Model {
@@ -252,19 +400,21 @@ fn matrix(
 ) -> Result<ProjectionWeight, LlmError> {
     let entry = tensor(path, map, name)?;
     expect_shape(path, entry, &[input, output])?;
-    if entry.dtype == 8 {
-        match q8_0_packed_shape(input) {
-            Ok(()) => return read_packed_q8_0(path, map, name, input, output),
-            Err(Q8FallbackReason::InnerDimNotMultipleOf32) => {
-                stats.q8_0_projection_fallbacks += 1;
+    if let Some((values_per_block, _)) = packed_block(entry.dtype) {
+        if input.is_multiple_of(values_per_block) {
+            if packed_enabled(path, name, entry.dtype)? {
+                return if entry.dtype == 8 {
+                    read_packed_q8_0(path, map, name, input, output)
+                } else {
+                    read_packed_kquant(path, map, name, input, output, entry.dtype)
+                };
+            }
+        } else {
+            match entry.dtype {
+                8 => stats.q8_0_projection_fallbacks += 1,
+                _ => stats.kquant_projection_fallbacks += 1,
             }
         }
-    }
-    if matches!(entry.dtype, 12..=14) {
-        if input.is_multiple_of(256) {
-            return read_packed_kquant(path, map, name, input, output, entry.dtype);
-        }
-        stats.kquant_projection_fallbacks += 1;
     }
     let file = values(path, map, name, &[input, output])?;
     let mut out = vec![0.0; file.len()];
@@ -604,7 +754,10 @@ fn gdn_qkv(
             _ => {}
         }
         match packed_block(entry.dtype) {
-            Some((values, _)) if hidden.is_multiple_of(values) => {}
+            Some((values, _)) if hidden.is_multiple_of(values) => {
+                let enabled = packed_enabled(path, name, entry.dtype)?;
+                packable = packable && enabled;
+            }
             Some(_) => {
                 packable = false;
                 match entry.dtype {
@@ -806,7 +959,8 @@ fn split_attention(
         .collect::<Result<_, _>>()?;
     let dtype = dtypes[0];
     let same_packed = dtypes.iter().all(|d| *d == dtype)
-        && packed_block(dtype).is_some_and(|(values, _)| hidden.is_multiple_of(values));
+        && packed_block(dtype).is_some_and(|(values, _)| hidden.is_multiple_of(values))
+        && packed_enabled(path, &q_name, dtype)?;
     if !same_packed {
         for entry_dtype in dtypes {
             if packed_block(entry_dtype).is_some_and(|(values, _)| !hidden.is_multiple_of(values)) {
@@ -1013,6 +1167,9 @@ fn packed_gate_up(
             8 => stats.q8_0_projection_fallbacks += 2,
             _ => stats.kquant_projection_fallbacks += 2,
         }
+        return Ok(None);
+    }
+    if !packed_enabled(path, gate_name, dtype)? {
         return Ok(None);
     }
     let read = |name: &str| -> Result<Vec<u8>, LlmError> {
@@ -1702,6 +1859,7 @@ mod budget_tests {
         );
     }
 
+    #[cfg(feature = "shader-q6k")]
     /// Q6_K blocks with scale 1.0 and patterned nibbles/scales: every byte
     /// class is exercised, non-finite scales are easy to inject.
     fn q6k_bytes(blocks: usize, seed: u8) -> Vec<u8> {
@@ -1738,6 +1896,7 @@ mod budget_tests {
         out
     }
 
+    #[cfg(feature = "shader-q6k")]
     #[test]
     fn kquant_matrix_and_gate_up_stay_packed_match_f32_decode() {
         use crate::checkpoint::GgufMap;
@@ -1987,5 +2146,41 @@ mod budget_tests {
         assert_eq!(loaded.tokenizer.special_id("eos"), Some(2));
         assert_eq!(loaded.tokenizer.special_id("im_end"), Some(2));
         assert_eq!(loaded.eos, vec![2]);
+    }
+    #[test]
+    fn quant_mode_selects_packed_kernel() {
+        use PackedChoice::{Packed, Reference};
+        use PackedUnavailable::{ShaderDisabled, UnsupportedDtype};
+
+        // auto: packed only when the dtype has a kernel and its shader is in.
+        assert_eq!(select_packed(8, QuantMode::Auto, true), Ok(Packed));
+        assert_eq!(select_packed(14, QuantMode::Auto, true), Ok(Packed));
+        assert_eq!(select_packed(14, QuantMode::Auto, false), Ok(Reference));
+        assert_eq!(select_packed(1, QuantMode::Auto, true), Ok(Reference));
+        // off: always the reference layout, even when packed is possible.
+        assert_eq!(select_packed(8, QuantMode::Off, true), Ok(Reference));
+        // force: never a silent decode.
+        assert_eq!(select_packed(8, QuantMode::Force, true), Ok(Packed));
+        assert_eq!(
+            select_packed(14, QuantMode::Force, false),
+            Err(ShaderDisabled)
+        );
+        assert_eq!(
+            select_packed(1, QuantMode::Force, false),
+            Err(UnsupportedDtype)
+        );
+    }
+
+    #[test]
+    fn quant_mode_parses_env_values() {
+        for (text, mode) in [
+            ("auto", QuantMode::Auto),
+            ("force", QuantMode::Force),
+            ("OFF", QuantMode::Off),
+            (" force ", QuantMode::Force),
+        ] {
+            assert_eq!(QuantMode::parse(text), Some(mode));
+        }
+        assert_eq!(QuantMode::parse("fast"), None);
     }
 }
