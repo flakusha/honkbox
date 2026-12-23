@@ -268,9 +268,6 @@ pub fn make_llm(
                     std::process::exit(1);
                 });
                 let path = resolve(slug);
-                let device = Arc::new(crate::or_exit(
-                    honkbox_ash_backend::device::VulkanDevice::headless(),
-                ));
                 // Opt-in like the llama.cpp path: the flag alone is not
                 // enough, the `[models] vram_budget_bytes` ceiling must
                 // bound the cache too (0 = off).
@@ -280,8 +277,8 @@ pub fn make_llm(
                     0
                 };
                 Arc::new(
-                    crate::or_exit(honkbox_ash_backend::llm::AshLlmPipeline::load(
-                        &path, device,
+                    crate::or_exit(honkbox_ash_backend::llm::AshLlmPipeline::load_from_env(
+                        &path,
                     ))
                     .with_prefix_cache_budget(prefix_cache_budget),
                 )

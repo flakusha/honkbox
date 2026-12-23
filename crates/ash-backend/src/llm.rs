@@ -938,6 +938,61 @@ impl AshLlmPipeline {
         })
     }
 
+    /// Build a Vulkan device using [`VulkanDevice::headless_from_env`], honoring
+    /// `HONKBOX_ASH_DEVICE_POLICY` (default: `Auto`), and log a capability
+    /// snapshot so CPU-ICD runs are provable.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] when Vulkan device initialization fails.
+    pub fn device_from_env() -> Result<Arc<VulkanDevice>, LlmError> {
+        let device = VulkanDevice::headless_from_env().map_err(|error| {
+            LlmError::Load(format!("ash-llm: vulkan device init failed: {error}"))
+        })?;
+        let snap = device.snapshot();
+        eprintln!(
+            "ash-llm: selected vulkan device name={} type={:?} vendor_id={} device_id={} api_version={} vram_bytes={} compute_queue_family={:?} subgroup_size={} max_storage_buffer_range={} storage_8_bit={} storage_16_bit={} shader_float16={} shader_int8={}",
+            snap.name,
+            snap.device_type,
+            snap.vendor_id,
+            snap.device_id,
+            snap.api_version,
+            snap.vram_bytes,
+            snap.compute_queue_family,
+            snap.subgroup_size,
+            snap.max_storage_buffer_range,
+            snap.features.storage_8_bit,
+            snap.features.storage_16_bit,
+            snap.features.shader_float16,
+            snap.features.shader_int8,
+        );
+        Ok(Arc::new(device))
+    }
+
+    /// Load a model, creating the Vulkan device from `HONKBOX_ASH_DEVICE_POLICY`.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] when device init or model loading fails.
+    pub fn load_from_env(path: &Path) -> Result<Self, LlmError> {
+        let device = Self::device_from_env()?;
+        Self::load(path, device)
+    }
+
+    /// Load a `qwen4exp` model with layer-at-a-time residency, creating the
+    /// Vulkan device from `HONKBOX_ASH_DEVICE_POLICY`.
+    ///
+    /// # Errors
+    ///
+    /// [`LlmError::Load`] when device init or model loading fails.
+    pub fn load_lazy_from_env(
+        path: &Path,
+        options: qwen4::loader::Qwen4LoadOptions,
+    ) -> Result<Self, LlmError> {
+        let device = Self::device_from_env()?;
+        Self::load_lazy_with_options(path, device, options)
+    }
+
     /// Override session-construction options (default: F32 Qwen3.5 KV cache).
     #[must_use]
     pub fn with_options(mut self, options: AshLlmOptions) -> Self {
