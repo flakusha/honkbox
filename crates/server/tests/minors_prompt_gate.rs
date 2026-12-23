@@ -555,7 +555,10 @@ async fn nsfw_off_disabled_and_misconfigured_are_honest() {
             .as_array()
             .is_some_and(|annotations| annotations.iter().all(|a| a["name"] != json!("nsfw")))
     });
-    assert!(no_fabricated_score, "off/disabled must not fabricate a score");
+    assert!(
+        no_fabricated_score,
+        "off/disabled must not fabricate a score"
+    );
     {
         // Enabled policy with no binary is a named 501, never a zero score.
         let _facts = facts(true, "flag", 0.8, None);
