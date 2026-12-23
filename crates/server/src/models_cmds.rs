@@ -3,6 +3,25 @@
 #[allow(clippy::wildcard_imports)] // split-out module shares the parent imports
 use super::*;
 
+/// Print one line to stdout, ignoring a closed pipe (`honkbox ... | head`)
+/// instead of panicking like [`println!`]. The `BrokenPipe` is swallowed by
+/// [`write_line`]; any other IO error is dropped here because this is CLI
+/// product output with no recovery path left for the caller.
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        let _ = write_line(&mut std::io::stdout().lock(), format_args!($($arg)*));
+    }};
+}
+
+/// Write one formatted line to `out`: a `BrokenPipe` (the reader of a pipe
+/// such as `| head` is gone) is ignored, every other IO error is returned.
+fn write_line(out: &mut impl std::io::Write, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    match writeln!(out, "{args}") {
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
 /// `models show`: load config (loud exit-1 on error), scan, print table/`--json`.
 /// The `--json` branch is the `GET /v1/models` catalog, byte-identical;
 /// the human branch renders the adaptive table (`models_table`) from
@@ -42,12 +61,12 @@ pub(crate) fn models_show(
             let one: Vec<honkbox_registry::FoundModel> =
                 found.into_iter().filter(|m| m.slug == slug).collect();
             let catalog = routes::build_catalog(&one, &bindings);
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&catalog.data[0]).expect("serialize models")
             );
         } else {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&routes::build_catalog(&found, &bindings))
                     .expect("serialize models")
@@ -62,14 +81,14 @@ pub(crate) fn models_show(
                 eprintln!("error: unknown model {slug:?}; see `honkbox models show`");
                 std::process::exit(1);
             });
-            println!(
+            outln!(
                 "{}",
                 crate::models_table::render_show(&show_detail(entry, &entries), width, mode)
             );
         } else {
             let rows: Vec<crate::models_table::TableRow> = entries.iter().map(table_row).collect();
             let total = human_size(entries.iter().map(|entry| entry.bytes).sum());
-            println!(
+            outln!(
                 "{}",
                 crate::models_table::render_list_with_roots(
                     &rows,
@@ -379,27 +398,29 @@ pub(crate) fn models_inspect_ash(
     if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Sdxl {
         let (shapes, keys) = or_exit(honkbox_ash_backend::sdxl::inspect_sdxl_checkpoint(&path));
         let marker = honkbox_ash_backend::readiness::sdxl_marker(&keys);
-        println!("family: sdxl");
-        println!("{marker}");
+        outln!("family: sdxl");
+        outln!("{marker}");
         print_ash_capabilities();
-        println!("latent_channels: {}", shapes.latent_channels);
-        println!("entry_kernel: {}", shapes.entry_kernel);
-        println!(
+        outln!("latent_channels: {}", shapes.latent_channels);
+        outln!("entry_kernel: {}", shapes.entry_kernel);
+        outln!(
             "timestep: dim={} hidden={} channels={}",
-            shapes.timestep_dim, shapes.timestep_hidden, shapes.timestep_channels
+            shapes.timestep_dim,
+            shapes.timestep_hidden,
+            shapes.timestep_channels
         );
-        println!("label_emb_in: {}", shapes.label_emb_in);
-        println!("context_dim: {}", shapes.context_dim);
-        println!("vae_entry_in: {}", shapes.vae_entry_in);
-        println!("vae_entry_out: {}", shapes.vae_entry_out);
-        println!("vae_exit_in: {}", shapes.vae_exit_in);
-        println!("vae_exit_out: {}", shapes.vae_exit_out);
-        println!(
+        outln!("label_emb_in: {}", shapes.label_emb_in);
+        outln!("context_dim: {}", shapes.context_dim);
+        outln!("vae_entry_in: {}", shapes.vae_entry_in);
+        outln!("vae_entry_out: {}", shapes.vae_entry_out);
+        outln!("vae_exit_in: {}", shapes.vae_exit_in);
+        outln!("vae_exit_out: {}", shapes.vae_exit_out);
+        outln!(
             "unet_keys: subset_audit ready={} missing={}",
             keys.unet_ready,
             keys.unet_missing.len()
         );
-        println!(
+        outln!(
             "clip_keys: subset_audit ready={} missing={}",
             keys.clip_ready,
             keys.clip_missing.len()
@@ -409,8 +430,8 @@ pub(crate) fn models_inspect_ash(
         return;
     }
     if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Sd2 {
-        println!("family: {}", family.label());
-        println!("{}", honkbox_ash_backend::readiness::sd2_marker());
+        outln!("family: {}", family.label());
+        outln!("{}", honkbox_ash_backend::readiness::sd2_marker());
         print_ash_capabilities();
         return;
     }
@@ -428,28 +449,30 @@ pub(crate) fn models_inspect_ash(
     let clip = &ready.clip;
     let marker = ready.marker;
     let shapes = or_exit(honkbox_ash_backend::sd::inspect_checkpoint(&path));
-    println!("family: {}", family.label());
-    println!("{marker}");
+    outln!("family: {}", family.label());
+    outln!("{marker}");
     print_ash_capabilities();
-    println!("latent_channels: {}", shapes.latent_channels);
-    println!("entry_kernel: {}", shapes.entry_kernel);
-    println!("downsamples: {:?}", shapes.downsamples);
-    println!("mid_channels: {}", shapes.mid_channels);
-    println!("projections: {:?}", shapes.projections);
-    println!("output_channels: {}", shapes.output_channels);
-    println!(
+    outln!("latent_channels: {}", shapes.latent_channels);
+    outln!("entry_kernel: {}", shapes.entry_kernel);
+    outln!("downsamples: {:?}", shapes.downsamples);
+    outln!("mid_channels: {}", shapes.mid_channels);
+    outln!("projections: {:?}", shapes.projections);
+    outln!("output_channels: {}", shapes.output_channels);
+    outln!(
         "timestep: dim={} hidden={} channels={}",
-        shapes.timestep_dim, shapes.timestep_hidden, shapes.timestep_channels
+        shapes.timestep_dim,
+        shapes.timestep_hidden,
+        shapes.timestep_channels
     );
-    println!("vae_entry: {:?}", shapes.vae_entry);
-    println!("vae_exit: {:?}", shapes.vae_exit);
-    println!(
+    outln!("vae_entry: {:?}", shapes.vae_entry);
+    outln!("vae_exit: {:?}", shapes.vae_exit);
+    outln!(
         "unet_keys: subset_audit ready={} missing={}",
         unet.is_ready(),
         unet.missing.len()
     );
     print_missing("unet", &unet.missing, all_missing);
-    println!(
+    outln!(
         "clip_keys: subset_audit ready={} missing={} wrong_shape={}",
         clip.is_ready(),
         clip.missing.len(),
@@ -468,7 +491,7 @@ pub(crate) fn print_missing(label: &str, missing: &[impl AsRef<str>], all: bool)
         &missing[..missing.len().min(3)]
     };
     for key in shown {
-        println!("{label}_missing: {}", key.as_ref());
+        outln!("{label}_missing: {}", key.as_ref());
     }
 }
 
@@ -486,10 +509,10 @@ pub(crate) fn print_ash_capabilities() {
                 .iter()
                 .filter(|op| info.admit(&(*op).requirements()).is_ok())
                 .count();
-            println!("device: {}", info.name);
-            println!("ops: ready={ready} total={}", ops.len());
+            outln!("device: {}", info.name);
+            outln!("ops: ready={ready} total={}", ops.len());
         }
-        Err(err) => println!("vulkan: unavailable: {err}"),
+        Err(err) => outln!("vulkan: unavailable: {err}"),
     }
 }
 /// `bytes` as B/KB/MB/GB with one decimal (bare bytes stay integral; integer math, no float).
@@ -591,5 +614,42 @@ mod tests {
             detail.siblings
         );
         assert!(detail.components.is_none());
+    }
+
+    #[test]
+    fn write_line_ignores_broken_pipe() {
+        struct ClosedPipe;
+        impl std::io::Write for ClosedPipe {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(write_line(&mut ClosedPipe, format_args!("line")).is_ok());
+    }
+
+    #[test]
+    fn write_line_propagates_other_errors() {
+        struct FullDisk;
+        impl std::io::Write for FullDisk {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let err = write_line(&mut FullDisk, format_args!("line")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert_eq!(err.to_string(), "disk full");
+    }
+
+    #[test]
+    fn write_line_writes_a_line() {
+        let mut buf = Vec::new();
+        write_line(&mut buf, format_args!("a={}", 1)).unwrap();
+        assert_eq!(buf, b"a=1\n");
     }
 }
