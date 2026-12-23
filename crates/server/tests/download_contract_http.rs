@@ -1440,11 +1440,15 @@ async fn sentinel_value_absent_from_dto_log_cache_entry_and_sidecar() {
     request.token_env = Some(TOKEN_ENV.to_owned());
     let accepted = mgr.enqueue(request).await.expect("enqueue");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Failed).await;
-    // The sentinel rode the outbound headers exactly as expected: once
-    // on the metadata call, once on the fetch.
-    assert_eq!(
-        seen.lock().expect("seen").clone(),
-        vec![format!("Bearer {SENTINEL}"), format!("Bearer {SENTINEL}")]
+    // The truncated fetch body is a retryable transport error, so
+    // `fetch_one` retries once: metadata + fetch are each sent twice,
+    // every time bearing the sentinel and nothing else.
+    let seen = seen.lock().expect("seen").clone();
+    let expected_auth = format!("Bearer {SENTINEL}");
+    assert_eq!(seen.len(), 4, "two attempts x (metadata + fetch): {seen:?}");
+    assert!(
+        seen.iter().all(|auth| auth == &expected_auth),
+        "unexpected auth header: {seen:?}"
     );
 
     // (1) DTO (the failed state) and (4) the surviving .part.meta.json

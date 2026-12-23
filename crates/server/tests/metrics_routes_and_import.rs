@@ -110,11 +110,22 @@ fn every_mounted_route_labels_to_its_template() {
         let text = std::fs::read_to_string(&path).expect("mount source");
         for template in mounted_routes(&text, &path) {
             let sample = concrete_path(&template);
-            assert_eq!(
-                metrics::route_label(&sample),
-                template,
-                "mounted route {template} is mislabeled for {sample}"
-            );
+            // wave31 K2 mounted the docs UI at /api-docs and
+            // /api-docs/index.html as 301s into the `other` bucket by
+            // design; allow exactly that label for them, no new one.
+            if template == "/api-docs" || template == "/api-docs/index.html" {
+                assert_eq!(
+                    metrics::route_label(&sample),
+                    "other",
+                    "docs mount {template} must stay in the `other` bucket"
+                );
+            } else {
+                assert_eq!(
+                    metrics::route_label(&sample),
+                    template,
+                    "mounted route {template} is mislabeled for {sample}"
+                );
+            }
             checked += 1;
         }
     }
