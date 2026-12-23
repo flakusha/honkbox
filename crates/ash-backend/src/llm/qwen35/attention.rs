@@ -1,9 +1,8 @@
 //! Qwen3.5 gated-attention KV decode over shared request-local state.
 
 use super::{
-    DecoderOps, Qwen35AttentionWeights, Qwen35Geometry, area, expand_attention_kv, invalid,
-    masked_attention_rows, project_attention, require_finite, require_len, rotate_attention,
-    validate_attention_weights,
+    DecoderOps, Qwen35AttentionWeights, Qwen35Geometry, area, invalid, kv_head_for,
+    project_attention, require_finite, require_len, rotate_attention, validate_attention_weights,
 };
 use crate::VkError;
 use crate::attention::{ResidentKv, ResidentKvBlocks};
@@ -15,6 +14,9 @@ use honkbox_llm_worker::{LlmError, RequestCancel};
 use std::borrow::Cow;
 
 const LAYER: &str = "qwen35.attention";
+
+/// Default key-block width for the tiled host attention path.
+const DEFAULT_KEY_BLOCK: usize = 64;
 
 #[allow(clippy::needless_pass_by_value)]
 fn state_error(error: LlmError) -> VkError {
@@ -74,6 +76,8 @@ pub struct Qwen35AttentionState {
     resident: Option<ResidentKv>,
     /// Device-resident stored-form (f16/Q8_0) K/V staging for decode.
     resident_blocks: Option<ResidentKvBlocks>,
+    /// Key-block width for the tiled host attention path.
+    key_block: usize,
 }
 
 // Copies never share device K/V: the resident staging is request-scoped and is
@@ -87,8 +91,151 @@ impl Clone for Qwen35AttentionState {
             sequence: self.sequence.clone(),
             resident: None,
             resident_blocks: None,
+            key_block: self.key_block,
         }
     }
+}
+
+/// Fixed per-dispatch scratch for [`tiled_attention_row`].
+///
+/// Every buffer is sized by the key block, never by the context length, so a
+/// decode over a long prefix allocates the same bytes as one over a short
+/// prefix.
+#[derive(Debug)]
+struct TiledAttentionScratch {
+    keys: Vec<f32>,
+    values: Vec<f32>,
+    scores: Vec<f32>,
+    acc: Vec<f32>,
+    max_score: Vec<f32>,
+    sum_exp: Vec<f32>,
+}
+
+impl TiledAttentionScratch {
+    fn new(key_block: usize, kv_dim: usize, heads: usize, head_dim: usize) -> Self {
+        Self {
+            keys: vec![0.0; key_block * kv_dim],
+            values: vec![0.0; key_block * kv_dim],
+            scores: vec![0.0; key_block],
+            acc: vec![0.0; heads * head_dim],
+            max_score: vec![f32::NEG_INFINITY; heads],
+            sum_exp: vec![0.0; heads],
+        }
+    }
+
+    /// Scratch bytes: a function of the tile and head geometry only.
+    #[cfg(test)]
+    fn bytes(key_block: usize, kv_dim: usize, heads: usize, head_dim: usize) -> usize {
+        let floats = 2 * key_block * kv_dim + key_block + heads * head_dim + 2 * heads;
+        floats * std::mem::size_of::<f32>()
+    }
+}
+
+/// Tiled single-row grouped-query attention with an online softmax.
+///
+/// Walks the key axis in `key_block`-sized tiles and asks `fill` for one tile
+/// of token-major K/V (`[token, kv_head, head_dim]`) at a time. Only one tile
+/// of K/V, one tile of scores and one accumulator per query head are live, so
+/// per-dispatch scratch is bounded by `key_block`, not the context length.
+/// The update recurrence matches the reference `masked_attention_rows`, so
+/// the same tile width reproduces it bit for bit.
+#[allow(clippy::too_many_arguments, clippy::float_cmp)] // rescale == 1.0 is the exact exp(0) identity shortcut
+fn tiled_attention_row(
+    q: &[f32],
+    mask: &[f32],
+    out: &mut [f32],
+    key_rows: usize,
+    heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    key_block: usize,
+    mut fill: impl FnMut(usize, &mut [f32], &mut [f32]) -> Result<(), VkError>,
+) -> Result<(), VkError> {
+    const FIELD: &str = "attention";
+    if key_block == 0 {
+        return Err(invalid("key_block", "must be positive"));
+    }
+    if kv_heads == 0 || !heads.is_multiple_of(kv_heads) {
+        return Err(invalid("heads", "must be a positive multiple of kv_heads"));
+    }
+    let per_row = area(heads, head_dim, FIELD)?;
+    let kv_dim = area(kv_heads, head_dim, FIELD)?;
+    require_len(q.len(), per_row, "query")?;
+    require_len(out.len(), per_row, "output")?;
+    require_len(mask.len(), key_rows, "mask")?;
+    if mask
+        .iter()
+        .any(|value| value.is_nan() || *value == f32::INFINITY)
+    {
+        return Err(invalid(FIELD, "mask must be finite or negative infinity"));
+    }
+    let mut scratch = TiledAttentionScratch::new(key_block, kv_dim, heads, head_dim);
+    let scale = (head_dim as f32).sqrt();
+    let mut col = 0;
+    while col < key_rows {
+        let tile_len = (key_rows - col).min(key_block);
+        let tile_values = tile_len * kv_dim;
+        fill(
+            col,
+            &mut scratch.keys[..tile_values],
+            &mut scratch.values[..tile_values],
+        )?;
+        for head in 0..heads {
+            let base = head * head_dim;
+            let kv_base = kv_head_for(heads, kv_heads, head) * head_dim;
+            let mut tile_max = f32::NEG_INFINITY;
+            for (row, slot) in scratch.scores[..tile_len].iter_mut().enumerate() {
+                let k_off = row * kv_dim + kv_base;
+                let mut dot = 0.0_f32;
+                for dim in 0..head_dim {
+                    dot += q[base + dim] * scratch.keys[k_off + dim];
+                }
+                let score = dot / scale + mask[col + row];
+                *slot = score;
+                tile_max = tile_max.max(score);
+            }
+            let new_max = scratch.max_score[head].max(tile_max);
+            if !new_max.is_finite() {
+                continue;
+            }
+            let rescale = if scratch.max_score[head].is_finite() {
+                (scratch.max_score[head] - new_max).exp()
+            } else {
+                0.0
+            };
+            if rescale != 1.0 {
+                scratch.sum_exp[head] *= rescale;
+                for value in &mut scratch.acc[base..base + head_dim] {
+                    *value *= rescale;
+                }
+            }
+            for (row, &score) in scratch.scores[..tile_len].iter().enumerate() {
+                let weight = (score - new_max).exp();
+                scratch.sum_exp[head] += weight;
+                let v_off = row * kv_dim + kv_base;
+                for dim in 0..head_dim {
+                    scratch.acc[base + dim] += weight * scratch.values[v_off + dim];
+                }
+            }
+            scratch.max_score[head] = new_max;
+        }
+        col += tile_len;
+    }
+    for head in 0..heads {
+        let base = head * head_dim;
+        if !scratch.max_score[head].is_finite() {
+            return Err(invalid(FIELD, "scores must be finite"));
+        }
+        let sum_exp = scratch.sum_exp[head];
+        if !sum_exp.is_finite() || sum_exp <= 0.0 {
+            return Err(invalid(FIELD, "softmax denominator invalid"));
+        }
+        let inv_sum = 1.0 / sum_exp;
+        for dim in 0..head_dim {
+            out[base + dim] = scratch.acc[base + dim] * inv_sum;
+        }
+    }
+    Ok(())
 }
 
 impl Qwen35AttentionState {
@@ -136,6 +283,7 @@ impl Qwen35AttentionState {
             sequence: SequenceState::new(plan, 0).map_err(state_error)?,
             resident: None,
             resident_blocks: None,
+            key_block: DEFAULT_KEY_BLOCK,
         })
     }
 
@@ -149,6 +297,24 @@ impl Qwen35AttentionState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sequence.is_empty()
+    }
+
+    /// Key-block width used by the tiled host attention path.
+    #[must_use]
+    pub fn key_block(&self) -> usize {
+        self.key_block
+    }
+
+    /// Set the key-block width for the tiled host attention path.
+    ///
+    /// The result is unchanged up to floating-point reassociation; smaller
+    /// blocks only shrink per-dispatch scratch. Zero is rejected.
+    pub fn set_key_block(&mut self, key_block: usize) -> Result<(), VkError> {
+        if key_block == 0 {
+            return Err(invalid("key_block", "must be positive"));
+        }
+        self.key_block = key_block;
+        Ok(())
     }
 
     /// Allocated KV element storage in bytes for the committed tokens.
@@ -166,6 +332,7 @@ impl Qwen35AttentionState {
             sequence: self.sequence.copy(),
             resident: None,
             resident_blocks: None,
+            key_block: self.key_block,
         }
     }
 
@@ -292,18 +459,6 @@ impl Qwen35AttentionState {
             let views = self.sequence.attention_views(LAYER).map_err(state_error)?;
             let key_rows = views.positions.len();
             let mask = self.resolve_mask(mask, key_rows)?;
-            let mut keys = vec![0.0; key_rows * kv_dim];
-            let mut values = vec![0.0; key_rows * kv_dim];
-            for token in 0..key_rows {
-                for head in 0..kv_heads {
-                    let source = token * head_dim;
-                    let target = token * kv_dim + head * head_dim;
-                    keys[target..target + head_dim]
-                        .copy_from_slice(&views.keys[head][source..source + head_dim]);
-                    values[target..target + head_dim]
-                        .copy_from_slice(&views.values[head][source..source + head_dim]);
-                }
-            }
             let shape = crate::attention::MaskedAttentionShape {
                 query_rows: 1,
                 key_rows,
@@ -388,6 +543,18 @@ impl Qwen35AttentionState {
                     }
                 }
                 Some(attention) => {
+                    let mut keys = vec![0.0; key_rows * kv_dim];
+                    let mut values = vec![0.0; key_rows * kv_dim];
+                    for token in 0..key_rows {
+                        for head in 0..kv_heads {
+                            let source = token * head_dim;
+                            let target = token * kv_dim + head * head_dim;
+                            keys[target..target + head_dim]
+                                .copy_from_slice(&views.keys[head][source..source + head_dim]);
+                            values[target..target + head_dim]
+                                .copy_from_slice(&views.values[head][source..source + head_dim]);
+                        }
+                    }
                     let resident = self.resident.get_or_insert_with(ResidentKv::empty);
                     match attention.run_resident(resident, &qr, &keys, &values, &mask, shape) {
                         Ok(rows) => rows,
@@ -401,26 +568,33 @@ impl Qwen35AttentionState {
                     }
                 }
                 None => {
-                    let (k, v) = expand_attention_kv(
-                        &keys,
-                        &values,
+                    let mut attended = vec![0.0; q_width];
+                    tiled_attention_row(
+                        &qr,
+                        &mask,
+                        &mut attended,
                         key_rows,
                         geometry.heads,
                         kv_heads,
                         head_dim,
-                    )?;
-                    let mut attended = vec![0.0; q_width];
-                    masked_attention_rows(
-                        &qr,
-                        &k,
-                        &v,
-                        &mask,
-                        &mut attended,
-                        1,
-                        key_rows,
-                        geometry.heads,
-                        head_dim,
-                        "attention",
+                        self.key_block,
+                        |start, keys, values| {
+                            let len = keys.len() / kv_dim;
+                            for (head, (key_head, value_head)) in
+                                views.keys.iter().zip(&views.values).enumerate()
+                            {
+                                let target = head * head_dim;
+                                for token in 0..len {
+                                    let source = (start + token) * head_dim;
+                                    let offset = token * kv_dim + target;
+                                    keys[offset..offset + head_dim]
+                                        .copy_from_slice(&key_head[source..source + head_dim]);
+                                    values[offset..offset + head_dim]
+                                        .copy_from_slice(&value_head[source..source + head_dim]);
+                                }
+                            }
+                            Ok(())
+                        },
                     )?;
                     attended
                 }

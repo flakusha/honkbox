@@ -338,3 +338,252 @@ fn qwen35_attention_q8_0_matches_f32_reference_within_tolerance() {
         assert_eq!(q8.len(), len);
     }
 }
+
+fn synthetic_kv(
+    key_rows: usize,
+    kv_heads: usize,
+    head_dim: usize,
+) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+    let keys = (0..kv_heads)
+        .map(|head| values(key_rows * head_dim, 2 + head))
+        .collect();
+    let values_kv = (0..kv_heads)
+        .map(|head| values(key_rows * head_dim, 5 + head))
+        .collect();
+    (keys, values_kv)
+}
+
+fn reference_attention(
+    keys: &[Vec<f32>],
+    values_kv: &[Vec<f32>],
+    q: &[f32],
+    mask: &[f32],
+    heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+) -> Result<Vec<f32>, crate::VkError> {
+    let key_rows = mask.len();
+    let kv_dim = kv_heads * head_dim;
+    let mut flat_keys = vec![0.0; key_rows * kv_dim];
+    let mut flat_values = vec![0.0; key_rows * kv_dim];
+    for (head, (key_head, value_head)) in keys.iter().zip(values_kv).enumerate() {
+        for token in 0..key_rows {
+            let source = token * head_dim;
+            let target = token * kv_dim + head * head_dim;
+            flat_keys[target..target + head_dim]
+                .copy_from_slice(&key_head[source..source + head_dim]);
+            flat_values[target..target + head_dim]
+                .copy_from_slice(&value_head[source..source + head_dim]);
+        }
+    }
+    let (keys, values) = super::super::expand_attention_kv(
+        &flat_keys,
+        &flat_values,
+        key_rows,
+        heads,
+        kv_heads,
+        head_dim,
+    )?;
+    let mut out = vec![0.0; heads * head_dim];
+    super::super::masked_attention_rows(
+        q, &keys, &values, mask, &mut out, 1, key_rows, heads, head_dim, "test",
+    )?;
+    Ok(out)
+}
+
+fn tiled_attention(
+    keys: &[Vec<f32>],
+    values_kv: &[Vec<f32>],
+    q: &[f32],
+    mask: &[f32],
+    heads: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    key_block: usize,
+) -> Result<Vec<f32>, crate::VkError> {
+    let kv_dim = kv_heads * head_dim;
+    let mut out = vec![0.0; heads * head_dim];
+    tiled_attention_row(
+        q,
+        mask,
+        &mut out,
+        mask.len(),
+        heads,
+        kv_heads,
+        head_dim,
+        key_block,
+        |start, keys_tile, values_tile| {
+            let len = keys_tile.len() / kv_dim;
+            for (head, (key_head, value_head)) in keys.iter().zip(values_kv).enumerate() {
+                let target = head * head_dim;
+                for token in 0..len {
+                    let source = (start + token) * head_dim;
+                    let offset = token * kv_dim + target;
+                    keys_tile[offset..offset + head_dim]
+                        .copy_from_slice(&key_head[source..source + head_dim]);
+                    values_tile[offset..offset + head_dim]
+                        .copy_from_slice(&value_head[source..source + head_dim]);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+#[test]
+fn tiled_attention_matches_reference_across_tile_boundaries() {
+    let heads = 4;
+    let kv_heads = 2;
+    let head_dim = 8;
+    let q = values(heads * head_dim, 1);
+    for key_rows in [0, 1, 2, 63, 64, 65, 129] {
+        let (keys, values_kv) = synthetic_kv(key_rows, kv_heads, head_dim);
+        let mut mask = vec![0.0; key_rows];
+        for (index, value) in mask.iter_mut().enumerate() {
+            *value = ((index % 5) as f32 - 2.0) * 0.1;
+        }
+        if key_rows > 3 {
+            for value in &mut mask[key_rows - 3..] {
+                *value = f32::NEG_INFINITY;
+            }
+        }
+        let reference =
+            reference_attention(&keys, &values_kv, &q, &mask, heads, kv_heads, head_dim);
+        for key_block in [1, 3, 7, 63, 64, 65, 128] {
+            let tiled = tiled_attention(
+                &keys, &values_kv, &q, &mask, heads, kv_heads, head_dim, key_block,
+            );
+            match (&reference, &tiled) {
+                (Ok(expected), Ok(actual)) => {
+                    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                        if key_block == DEFAULT_KEY_BLOCK {
+                            assert_eq!(
+                                actual.to_bits(),
+                                expected.to_bits(),
+                                "bit-exact tile={key_block} rows={key_rows} index={index}"
+                            );
+                        }
+                        let tolerance = 1e-5 * expected.abs().max(1.0);
+                        assert!(
+                            (actual - expected).abs() <= tolerance,
+                            "tile={key_block} rows={key_rows} index={index}: {actual} vs {expected}"
+                        );
+                    }
+                }
+                (Err(_), Err(_)) => {}
+                _ => panic!(
+                    "tile={key_block} rows={key_rows}: reference {reference:?} vs tiled {tiled:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn qwen35_attention_f16_stored_kv_accumulates_f32_across_tiles() {
+    let len = 17;
+    let geometry = geometry(len);
+    let weights = weights();
+    let x = values(len * geometry.hidden, 23);
+    let cancel = RequestCancel::new();
+    let mut f32_state = Qwen35AttentionState::new(&geometry).expect("f32 state");
+    let mut f32_rows = Vec::new();
+    for token in 0..len {
+        let start = token * geometry.hidden;
+        f32_rows.push(
+            f32_state
+                .append(
+                    &x[start..start + geometry.hidden],
+                    &geometry,
+                    &weights,
+                    &cancel,
+                )
+                .expect("f32"),
+        );
+    }
+    for key_block in [1, 3, 7, 16, 64] {
+        let mut f16_state = Qwen35AttentionState::new_f16(&geometry).expect("f16 state");
+        f16_state.set_key_block(key_block).expect("key block");
+        for token in 0..len {
+            let start = token * geometry.hidden;
+            let actual = f16_state
+                .append(
+                    &x[start..start + geometry.hidden],
+                    &geometry,
+                    &weights,
+                    &cancel,
+                )
+                .expect("f16");
+            for (index, (actual, expected)) in actual.iter().zip(&f32_rows[token]).enumerate() {
+                let tolerance = 0.01 * expected.abs().max(1.0);
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "f16 tile={key_block} token={token} index={index}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn qwen35_attention_key_block_is_configurable_and_validated() {
+    let geometry = geometry(4);
+    let mut state = Qwen35AttentionState::new(&geometry).expect("state");
+    assert_eq!(state.key_block(), DEFAULT_KEY_BLOCK);
+    state.set_key_block(7).expect("set key block");
+    assert_eq!(state.key_block(), 7);
+    assert_eq!(state.copy().key_block(), 7);
+    assert!(state.set_key_block(0).is_err());
+    assert_eq!(state.key_block(), 7, "rejected value must not apply");
+}
+
+#[test]
+fn tiled_attention_scratch_is_bounded_by_key_block_not_context() {
+    let heads = 4;
+    let kv_heads = 2;
+    let head_dim = 2;
+    let kv_dim = kv_heads * head_dim;
+    let key_rows = 131_072;
+    let key_block = DEFAULT_KEY_BLOCK;
+    let q = values(heads * head_dim, 1);
+    let mask = vec![0.0; key_rows];
+    let mut out = vec![0.0; heads * head_dim];
+    let mut max_tile_rows = 0;
+    tiled_attention_row(
+        &q,
+        &mask,
+        &mut out,
+        key_rows,
+        heads,
+        kv_heads,
+        head_dim,
+        key_block,
+        |start, keys, values_tile| {
+            max_tile_rows = max_tile_rows.max(keys.len() / kv_dim);
+            for (index, slot) in keys.iter_mut().enumerate() {
+                *slot = ((start + index) % 17) as f32 * 0.01;
+            }
+            for (index, slot) in values_tile.iter_mut().enumerate() {
+                *slot = ((start + index) % 13) as f32 * 0.01;
+            }
+            Ok(())
+        },
+    )
+    .expect("tiled attention over long context");
+    assert_eq!(
+        max_tile_rows, key_block,
+        "tile observed at {key_rows} keys must stay at the key block"
+    );
+    let scratch = TiledAttentionScratch::bytes(key_block, kv_dim, heads, head_dim);
+    let context_staging = 2 * key_rows * kv_dim * std::mem::size_of::<f32>();
+    assert!(
+        scratch * 1000 < context_staging,
+        "scratch {scratch} must stay far below context staging {context_staging}"
+    );
+    assert!(
+        TiledAttentionScratch::bytes(2 * key_block, kv_dim, heads, head_dim) < 3 * scratch,
+        "scratch must grow with the tile, not the context"
+    );
+    assert!(out.iter().all(|value| value.is_finite()));
+}
