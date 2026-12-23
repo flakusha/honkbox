@@ -171,15 +171,22 @@ fn dequantized_expert_bytes_for(weights: &Qwen4ExpertWeights) -> usize {
     (weights.gate_up.len() + weights.down.len()) * std::mem::size_of::<f32>()
 }
 
-/// Outcome of one cache insertion attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CacheInsert {
-    /// Cached (newly inserted or already present).
-    Cached,
-    /// Caching is disabled (`budget_bytes == 0`).
-    Disabled,
-    /// One expert exceeds the configured non-zero budget, so it is not cached.
-    ExceedsBudget,
+/// Monotonic dequantized-expert cache counters, cumulative for the session.
+///
+/// `hits`, `misses`, `evictions` and `bytes_high_water` only ever grow;
+/// `bytes_resident` is the current gauge of cached f32 expert bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExpertCacheStats {
+    /// Lookups served from the cache.
+    pub hits: u64,
+    /// Lookups that had to read and dequantize from host storage.
+    pub misses: u64,
+    /// Entries evicted by LRU pressure.
+    pub evictions: u64,
+    /// Dequantized f32 expert bytes currently cached.
+    pub bytes_resident: u64,
+    /// Peak of `bytes_resident` over the session.
+    pub bytes_high_water: u64,
 }
 
 #[derive(Debug)]
@@ -188,6 +195,10 @@ struct ExpertCache {
     used_bytes: usize,
     order: Vec<usize>, // MRU at front, LRU at back
     entries: HashMap<usize, Arc<Qwen4ExpertWeights>>,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    high_water_bytes: usize,
 }
 
 impl ExpertCache {
@@ -197,6 +208,10 @@ impl ExpertCache {
             used_bytes: 0,
             order: Vec::new(),
             entries: HashMap::new(),
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            high_water_bytes: 0,
         }
     }
 
@@ -204,24 +219,57 @@ impl ExpertCache {
         Self::new(0)
     }
 
-    fn get(&mut self, expert: usize) -> Option<Arc<Qwen4ExpertWeights>> {
-        let value = self.entries.get(&expert)?.clone();
-        self.touch(expert);
-        Some(value)
+    fn stats(&self) -> ExpertCacheStats {
+        ExpertCacheStats {
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+            bytes_resident: self.used_bytes as u64,
+            bytes_high_water: self.high_water_bytes as u64,
+        }
     }
 
-    fn insert(&mut self, expert: usize, weights: Arc<Qwen4ExpertWeights>) -> (CacheInsert, usize) {
+    fn get(&mut self, expert: usize) -> Option<Arc<Qwen4ExpertWeights>> {
+        if self.budget_bytes == 0 {
+            return None;
+        }
+        let hit = self.entries.get(&expert).cloned();
+        if let Some(value) = hit {
+            self.hits = self.hits.saturating_add(1);
+            self.touch(expert);
+            Some(value)
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            None
+        }
+    }
+
+    /// Cache one expert, evicting LRU entries to stay within the budget.
+    ///
+    /// Returns the evicted bytes. A single expert larger than a non-zero
+    /// budget is refused with a named [`VkError`]; a zero budget is a no-op.
+    fn insert(
+        &mut self,
+        expert: usize,
+        weights: Arc<Qwen4ExpertWeights>,
+    ) -> Result<usize, VkError> {
         let bytes = dequantized_expert_bytes_for(&weights);
         if self.budget_bytes == 0 {
-            return (CacheInsert::Disabled, 0);
+            return Ok(0);
         }
         if bytes > self.budget_bytes {
-            return (CacheInsert::ExceedsBudget, 0);
+            return Err(invalid(
+                "moe expert cache",
+                &format!(
+                    "one expert needs {bytes} bytes, over the {}-byte budget",
+                    self.budget_bytes
+                ),
+            ));
         }
         if self.entries.contains_key(&expert) {
             // Same key: keep existing value (deterministic), just refresh recency.
             self.touch(expert);
-            return (CacheInsert::Cached, 0);
+            return Ok(0);
         }
         let mut evicted_bytes = 0usize;
         while self.used_bytes.saturating_add(bytes) > self.budget_bytes {
@@ -232,12 +280,14 @@ impl ExpertCache {
                 let removed_bytes = dequantized_expert_bytes_for(&removed);
                 self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
                 evicted_bytes = evicted_bytes.saturating_add(removed_bytes);
+                self.evictions = self.evictions.saturating_add(1);
             }
         }
         self.order.insert(0, expert);
         self.used_bytes = self.used_bytes.saturating_add(bytes);
+        self.high_water_bytes = self.high_water_bytes.max(self.used_bytes);
         self.entries.insert(expert, weights);
-        (CacheInsert::Cached, evicted_bytes)
+        Ok(evicted_bytes)
     }
 
     fn touch(&mut self, expert: usize) {
@@ -372,11 +422,20 @@ impl HostExperts {
         cache.get(expert)
     }
 
+    /// Cumulative dequantized-expert cache counters for this session.
+    #[must_use]
+    pub fn cache_stats(&self) -> ExpertCacheStats {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats()
+    }
+
     fn cache_expert(
         &self,
         expert: usize,
         weights: Arc<Qwen4ExpertWeights>,
-    ) -> (CacheInsert, usize) {
+    ) -> Result<usize, VkError> {
         let mut cache = self
             .cache
             .lock()
@@ -559,11 +618,12 @@ fn apply_hosted_on(
             dequantized_bytes =
                 dequantized_bytes.saturating_add(host.dequantized_expert_bytes() as u64);
             let arc = Arc::new(weights.clone());
-            let (inserted, evicted) = host.cache_expert(expert, arc);
-            if inserted == CacheInsert::ExceedsBudget {
-                cache_budget_rejections += 1;
+            match host.cache_expert(expert, arc) {
+                Ok(evicted) => {
+                    cache_evicted_bytes = cache_evicted_bytes.saturating_add(evicted as u64);
+                }
+                Err(_) => cache_budget_rejections += 1,
             }
-            cache_evicted_bytes = cache_evicted_bytes.saturating_add(evicted as u64);
             &weights
         };
         for &(_, row, weight) in &picks[start..end] {

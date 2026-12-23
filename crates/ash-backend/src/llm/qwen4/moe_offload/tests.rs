@@ -588,21 +588,65 @@ fn qwen4_expert_cache_evicts_in_recency_order_and_reports_bytes() {
     assert!(bytes > 0);
     let mut cache = ExpertCache::new(2 * bytes);
 
-    assert_eq!(
-        cache.insert(1, Arc::new(weights.clone())),
-        (CacheInsert::Cached, 0)
-    );
-    assert_eq!(
-        cache.insert(2, Arc::new(weights.clone())),
-        (CacheInsert::Cached, 0)
-    );
+    cache.insert(1, Arc::new(weights.clone())).expect("1");
+    cache.insert(2, Arc::new(weights.clone())).expect("2");
     // A hit on 1 makes it most-recent, so 2 is the next eviction victim.
     assert!(cache.get(1).is_some());
-    assert_eq!(
-        cache.insert(3, Arc::new(weights)),
-        (CacheInsert::Cached, bytes)
-    );
+    assert_eq!(cache.insert(3, Arc::new(weights)).expect("3"), bytes);
     assert!(cache.get(2).is_none());
     assert!(cache.get(1).is_some());
     assert!(cache.get(3).is_some());
+
+    let stats = cache.stats();
+    assert_eq!(stats.evictions, 1);
+    assert_eq!(stats.bytes_resident, (2 * bytes) as u64);
+    assert_eq!(stats.bytes_high_water, (2 * bytes) as u64);
+}
+
+#[test]
+fn qwen4_expert_cache_counters_track_hits_misses_and_high_water() {
+    let weights = Qwen4ExpertWeights {
+        gate_up: vec![0.0; 4],
+        down: vec![0.0; 2],
+    };
+    let bytes = dequantized_expert_bytes_for(&weights);
+    let mut cache = ExpertCache::new(2 * bytes);
+
+    // Exactly filling the budget must not evict.
+    cache.insert(1, Arc::new(weights.clone())).expect("1 fits");
+    cache.insert(2, Arc::new(weights.clone())).expect("2 fits");
+    let filled = cache.stats();
+    assert_eq!(filled.evictions, 0);
+    assert_eq!(filled.bytes_resident, (2 * bytes) as u64);
+    assert_eq!(filled.bytes_high_water, (2 * bytes) as u64);
+    assert_eq!(filled.hits, 0);
+    assert_eq!(filled.misses, 0);
+
+    // Counters only grow: a hit, then an eviction, then a miss.
+    assert!(cache.get(1).is_some());
+    cache.insert(3, Arc::new(weights)).expect("3 evicts 2");
+    assert!(cache.get(2).is_none());
+    let stats = cache.stats();
+    assert_eq!(stats.hits, 1);
+    assert_eq!(stats.misses, 1);
+    assert_eq!(stats.evictions, 1);
+    assert_eq!(stats.bytes_resident, (2 * bytes) as u64);
+    assert_eq!(stats.bytes_high_water, (2 * bytes) as u64);
+}
+
+#[test]
+fn qwen4_expert_cache_refuses_over_capacity_expert_with_named_error() {
+    let weights = Qwen4ExpertWeights {
+        gate_up: vec![0.0; 4],
+        down: vec![0.0; 2],
+    };
+    let bytes = dequantized_expert_bytes_for(&weights);
+    let mut cache = ExpertCache::new(bytes - 1);
+    let error = cache
+        .insert(1, Arc::new(weights))
+        .expect_err("one expert is over the budget");
+    assert!(format!("{error}").contains("moe expert cache"), "{error}");
+    let stats = cache.stats();
+    assert_eq!(stats.bytes_resident, 0);
+    assert_eq!(stats.evictions, 0);
 }
