@@ -159,9 +159,9 @@ pub fn decode_q8_0_into(bytes: &[u8], n: usize, out: &mut Vec<f32>) {
 }
 
 /// Host-RAM KV spill tier: bounded, byte-preserving payload storage.
-#[allow(dead_code)] // opt-in tier; the sequence KV cache wires it in a later slice
 mod host_ram {
     use std::collections::VecDeque;
+    use std::sync::Arc;
 
     /// Spill-tier counters plus the current resident gauge.
     ///
@@ -223,10 +223,10 @@ mod host_ram {
     impl std::error::Error for HostSpillError {}
 
     /// One resident spill payload.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     struct Entry {
         block: u64,
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
     }
 
     /// Byte-preserving host-RAM spill tier for encoded KV payloads.
@@ -235,7 +235,7 @@ mod host_ram {
     /// dtype (f32, f16, q8_0) round-trips exactly. Eviction is FIFO across
     /// blocks and a fetched block leaves the tier. `cap_bytes == 0` disables
     /// the tier without changing any counter.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     pub struct HostKvSpill {
         cap_bytes: usize,
         blocks: VecDeque<Entry>,
@@ -273,6 +273,7 @@ mod host_ram {
 
         /// Number of resident payloads.
         #[must_use]
+        #[allow(dead_code)] // consumer-facing: reserved for budget diagnostics
         pub fn resident_blocks(&self) -> usize {
             self.blocks.len()
         }
@@ -300,7 +301,10 @@ mod host_ram {
                 self.stats.bytes_resident -= evicted.bytes.len();
             }
             let len = bytes.len();
-            self.blocks.push_back(Entry { block, bytes });
+            self.blocks.push_back(Entry {
+                block,
+                bytes: Arc::from(bytes),
+            });
             self.stats.spills += 1;
             self.stats.bytes_spilled += len;
             self.stats.bytes_resident += len;
@@ -320,10 +324,24 @@ mod host_ram {
             let entry = self.blocks.remove(position).expect("position was found");
             self.stats.fetches += 1;
             self.stats.bytes_resident -= entry.bytes.len();
-            Ok(entry.bytes)
+            Ok(entry.bytes.as_ref().to_vec())
+        }
+
+        /// Whether token `block` is resident.
+        #[must_use]
+        pub fn contains(&self, block: u64) -> bool {
+            self.blocks.iter().any(|entry| entry.block == block)
+        }
+
+        /// Drop every resident payload and reset the counters; the cap stays.
+        pub fn clear(&mut self) {
+            self.blocks.clear();
+            self.stats = HostSpillStats::default();
         }
     }
 }
+
+pub(crate) use host_ram::{HostKvSpill, HostSpillStats};
 
 #[cfg(test)]
 mod tests {

@@ -1,11 +1,12 @@
 //! Request-local KV/recurrent storage, exact rewind and attention dispatch.
 
+use super::kv::{HostKvSpill, HostSpillStats};
 use super::mask::{
     AdditiveMask, MaskMode, TokenPosition, build_mask, build_mask_rows, mask_block_rows,
 };
 use super::plan::{
-    LayerPlan, MatrixPlan, RecurrentPlan, StatePlan, checked_add, checked_mul, error, nonzero,
-    u32_shape,
+    KvPlan, LayerPlan, MatrixPlan, RecurrentPlan, StatePlan, checked_add, checked_mul, error,
+    nonzero, u32_shape,
 };
 use crate::attention::{Attention, AttentionShape};
 use honkbox_llm_worker::{LlmError, RequestCancel};
@@ -135,6 +136,10 @@ impl KvState {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     fn clear(&mut self) {
         match self {
             Self::F32 { keys, values } => {
@@ -261,6 +266,103 @@ impl KvState {
             }
         }
     }
+
+    /// Serialize the front token of every head into `out` without popping.
+    fn front_block(&self, plan: &KvPlan, out: &mut Vec<u8>) -> Result<(), LlmError> {
+        match self {
+            Self::F32 { keys, values } => {
+                for head in 0..plan.kv_heads {
+                    let key = keys[head]
+                        .front()
+                        .ok_or_else(|| error("spill", &plan.name, "key", "is empty"))?;
+                    out.extend(key.iter().flat_map(|value| value.to_le_bytes()));
+                    let value = values[head]
+                        .front()
+                        .ok_or_else(|| error("spill", &plan.name, "value", "is empty"))?;
+                    out.extend(value.iter().flat_map(|value| value.to_le_bytes()));
+                }
+            }
+            Self::F16 { keys, values } => {
+                for head in 0..plan.kv_heads {
+                    let key = keys[head]
+                        .front()
+                        .ok_or_else(|| error("spill", &plan.name, "key", "is empty"))?;
+                    out.extend(key.iter().flat_map(|bits| bits.to_le_bytes()));
+                    let value = values[head]
+                        .front()
+                        .ok_or_else(|| error("spill", &plan.name, "value", "is empty"))?;
+                    out.extend(value.iter().flat_map(|bits| bits.to_le_bytes()));
+                }
+            }
+            Self::Q8_0 { keys, values } => {
+                for head in 0..plan.kv_heads {
+                    let key = keys[head]
+                        .front()
+                        .ok_or_else(|| error("spill", &plan.name, "key", "is empty"))?;
+                    out.extend_from_slice(key);
+                    let value = values[head]
+                        .front()
+                        .ok_or_else(|| error("spill", &plan.name, "value", "is empty"))?;
+                    out.extend_from_slice(value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Inverse of [`Self::front_block`]: push one token block at the front.
+    fn push_front_block(&mut self, plan: &KvPlan, bytes: &[u8]) -> Result<(), LlmError> {
+        let expected = kv_token_bytes(plan)?;
+        if bytes.len() != expected {
+            return Err(error(
+                "restore",
+                &plan.name,
+                "block",
+                &format!("is {} bytes, expected {expected}", bytes.len()),
+            ));
+        }
+        let mut cursor = 0;
+        match self {
+            Self::F32 { keys, values } => {
+                for head in 0..plan.kv_heads {
+                    let key = read_f32_block(bytes, &mut cursor, plan.head_dim, &plan.name, "key")?;
+                    let value =
+                        read_f32_block(bytes, &mut cursor, plan.value_dim, &plan.name, "value")?;
+                    reserve_front(&mut keys[head], &plan.name, "key")?;
+                    keys[head].push_front(Arc::from(key));
+                    reserve_front(&mut values[head], &plan.name, "value")?;
+                    values[head].push_front(Arc::from(value));
+                }
+            }
+            Self::F16 { keys, values } => {
+                for head in 0..plan.kv_heads {
+                    let key = read_u16_block(bytes, &mut cursor, plan.head_dim, &plan.name, "key")?;
+                    let value =
+                        read_u16_block(bytes, &mut cursor, plan.value_dim, &plan.name, "value")?;
+                    reserve_front(&mut keys[head], &plan.name, "key")?;
+                    keys[head].push_front(Arc::from(key));
+                    reserve_front(&mut values[head], &plan.name, "value")?;
+                    values[head].push_front(Arc::from(value));
+                }
+            }
+            Self::Q8_0 { keys, values } => {
+                for head in 0..plan.kv_heads {
+                    let key_len = super::kv::q8_0_encoded_len(plan.head_dim);
+                    let key = take_block(bytes, &mut cursor, key_len, &plan.name, "key")?;
+                    let value_len = super::kv::q8_0_encoded_len(plan.value_dim);
+                    let value = take_block(bytes, &mut cursor, value_len, &plan.name, "value")?;
+                    reserve_front(&mut keys[head], &plan.name, "key")?;
+                    keys[head].push_front(Arc::from(key));
+                    reserve_front(&mut values[head], &plan.name, "value")?;
+                    values[head].push_front(Arc::from(value));
+                }
+            }
+        }
+        if cursor != bytes.len() {
+            return Err(error("restore", &plan.name, "block", "has trailing bytes"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -368,6 +470,7 @@ pub struct SequenceState {
     positions: Vec<TokenPosition>,
     segment_positions: Vec<(u32, u64)>,
     layers: Vec<LayerState>,
+    host_spill: HostKvSpill,
 }
 
 impl SequenceState {
@@ -383,7 +486,53 @@ impl SequenceState {
             positions: Vec::new(),
             segment_positions: Vec::new(),
             layers,
+            host_spill: HostKvSpill::new(0),
         })
+    }
+
+    /// Enable the bounded host-RAM KV spill tier with a hard `cap_bytes` budget.
+    ///
+    /// `0` leaves the tier disabled, which is the default and changes nothing.
+    /// A positive budget caps retained KV payload bytes: once an append would
+    /// exceed it, the oldest token is moved from the resident KV deques into
+    /// the spill tier (or dropped FIFO once the tier is full). Spilled tokens
+    /// stay recoverable by [`Self::rewind`] until the tier evicts them.
+    ///
+    /// The budget counts payload bytes, not deque capacity: popping the front
+    /// token does not shrink a deque's allocation (the existing sliding-window
+    /// retention has the same property).
+    pub fn with_host_spill_budget(mut self, cap_bytes: usize) -> Result<Self, LlmError> {
+        if cap_bytes == 0 {
+            self.host_spill = HostKvSpill::new(0);
+            return Ok(self);
+        }
+        let block_bytes = self.token_block_bytes()?;
+        if block_bytes > cap_bytes {
+            return Err(error(
+                "spill",
+                "sequence",
+                "budget",
+                &format!(
+                    "cap {cap_bytes} bytes cannot hold one token block of {block_bytes} bytes"
+                ),
+            ));
+        }
+        self.host_spill = HostKvSpill::new(cap_bytes);
+        Ok(self)
+    }
+
+    /// Host spill-tier counters for this sequence.
+    #[must_use]
+    #[allow(dead_code)] // consumer-facing: no in-tree caller until attention wiring lands
+    pub(crate) fn host_spill_stats(&self) -> HostSpillStats {
+        self.host_spill.stats()
+    }
+
+    /// Configured host spill byte cap (`0` = disabled).
+    #[must_use]
+    #[allow(dead_code)] // consumer-facing: no in-tree caller until attention wiring lands
+    pub(crate) fn host_spill_cap_bytes(&self) -> usize {
+        self.host_spill.cap_bytes()
     }
 
     /// The immutable validated plan.
@@ -430,6 +579,7 @@ impl SequenceState {
 
     /// Reset this sequence while retaining its validated plan and allocations.
     pub fn clear(&mut self) {
+        self.host_spill.clear();
         self.positions.clear();
         self.segment_positions.clear();
         for state in &mut self.layers {
@@ -566,6 +716,7 @@ impl SequenceState {
 
     #[allow(clippy::too_many_lines)] // one validated append dispatch over all layer states
     fn append_validated(&mut self, update: TokenUpdate, op: &str) -> Result<(), LlmError> {
+        self.evict_for_budget(op)?;
         let position = TokenPosition {
             segment: update.segment,
             position: self.segment_next(update.segment),
@@ -685,6 +836,125 @@ impl SequenceState {
         Ok(())
     }
 
+    /// Move the oldest token of every non-empty KV layer into the spill tier
+    /// while one more resident token would exceed the configured budget.
+    fn evict_for_budget(&mut self, op: &str) -> Result<(), LlmError> {
+        if !self.host_spill.is_enabled() {
+            return Ok(());
+        }
+        let cap = self.host_spill.cap_bytes();
+        let block_bytes = self.token_block_bytes()?;
+        while self.kv_len_max() > 0
+            && checked_add(
+                self.kv_resident_bytes()?,
+                block_bytes,
+                "spill",
+                "sequence",
+                "budget",
+            )? > cap
+        {
+            self.evict_oldest_token(op)?;
+        }
+        Ok(())
+    }
+
+    /// Spill and pop the oldest token of every non-empty KV layer.
+    fn evict_oldest_token(&mut self, op: &str) -> Result<(), LlmError> {
+        let committed = self.positions.len();
+        let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
+        for (layer_index, (layer_plan, state)) in
+            self.plan.layers().iter().zip(&self.layers).enumerate()
+        {
+            let (LayerPlan::Kv(plan), LayerState::Kv(kv)) = (layer_plan, state) else {
+                continue;
+            };
+            if kv.is_empty() {
+                continue;
+            }
+            let token = (committed - kv.len()) as u64;
+            let mut bytes = Vec::new();
+            kv.front_block(plan, &mut bytes)?;
+            blocks.push((spill_key(layer_index, token), bytes));
+        }
+        for (block, bytes) in blocks {
+            self.host_spill
+                .spill(block, bytes)
+                .map_err(|failure| error(op, "sequence", "host spill", &failure.to_string()))?;
+        }
+        for state in &mut self.layers {
+            if let LayerState::Kv(kv) = state {
+                kv.pop_front();
+            }
+        }
+        Ok(())
+    }
+
+    /// Oldest token recoverable for one KV layer, scanning down from the
+    /// resident `oldest` and stopping at the first gap.
+    fn spill_oldest(&self, layer_index: usize, oldest: usize) -> usize {
+        let mut recoverable = oldest;
+        while recoverable > 0
+            && self
+                .host_spill
+                .contains(spill_key(layer_index, (recoverable - 1) as u64))
+        {
+            recoverable -= 1;
+        }
+        recoverable
+    }
+
+    fn kv_len_max(&self) -> usize {
+        self.plan
+            .layers()
+            .iter()
+            .zip(&self.layers)
+            .filter_map(|(layer, state)| match (layer, state) {
+                (LayerPlan::Kv(_), LayerState::Kv(kv)) => Some(kv.len()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn kv_resident_bytes(&self) -> Result<usize, LlmError> {
+        let mut total = 0;
+        for (layer_plan, state) in self.plan.layers().iter().zip(&self.layers) {
+            let (LayerPlan::Kv(plan), LayerState::Kv(kv)) = (layer_plan, state) else {
+                continue;
+            };
+            total = checked_add(
+                total,
+                checked_mul(
+                    kv.len(),
+                    kv_token_bytes(plan)?,
+                    "spill",
+                    "sequence",
+                    "resident bytes",
+                )?,
+                "spill",
+                "sequence",
+                "resident bytes",
+            )?;
+        }
+        Ok(total)
+    }
+
+    fn token_block_bytes(&self) -> Result<usize, LlmError> {
+        let mut total = 0;
+        for layer in self.plan.layers() {
+            if let LayerPlan::Kv(plan) = layer {
+                total = checked_add(
+                    total,
+                    kv_token_bytes(plan)?,
+                    "spill",
+                    "sequence",
+                    "token block bytes",
+                )?;
+            }
+        }
+        Ok(total)
+    }
+
     fn segment_next(&self, segment: u32) -> u64 {
         self.segment_positions
             .iter()
@@ -711,17 +981,24 @@ impl SequenceState {
         let committed = self.positions.len();
         // Validate every layer before mutating: a rejected target must leave
         // the whole sequence unchanged, not only the layers checked so far.
-        for (layer_plan, state) in self.plan.layers().iter().zip(&self.layers) {
+        for (layer_index, (layer_plan, state)) in
+            self.plan.layers().iter().zip(&self.layers).enumerate()
+        {
             match (layer_plan, state) {
                 (LayerPlan::Kv(plan), LayerState::Kv(kv)) => {
                     let oldest = committed - kv.len();
                     if target < oldest {
-                        return Err(error(
-                            "rewind",
-                            &plan.name,
-                            "target",
-                            &format!("token {target} was evicted; oldest retained is {oldest}"),
-                        ));
+                        let recoverable = self.spill_oldest(layer_index, oldest);
+                        if target < recoverable {
+                            return Err(error(
+                                "rewind",
+                                &plan.name,
+                                "target",
+                                &format!(
+                                    "token {target} was evicted; oldest retained is {recoverable}"
+                                ),
+                            ));
+                        }
                     }
                 }
                 (LayerPlan::Recurrent(plan), LayerState::Recurrent(recurrent))
@@ -741,22 +1018,7 @@ impl SequenceState {
                 _ => {}
             }
         }
-        for (layer_plan, state) in self.plan.layers().iter().zip(&mut self.layers) {
-            match (layer_plan, state) {
-                (LayerPlan::Kv(_), LayerState::Kv(kv)) => {
-                    let keep = target - (committed - kv.len());
-                    while kv.len() > keep {
-                        kv.pop_back();
-                    }
-                }
-                (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
-                    if let Some(action) = recurrent.rewind_target(target) {
-                        recurrent.apply_rewind(target, action);
-                    }
-                }
-                _ => {}
-            }
-        }
+        self.rewind_layers(target, committed)?;
         self.positions.truncate(target);
         self.segment_positions.clear();
         for position in &self.positions {
@@ -772,6 +1034,53 @@ impl SequenceState {
                 *existing = next;
             } else {
                 self.segment_positions.push((position.segment, next));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rewind each layer's payloads to `target`; KV layers recover spilled
+    /// blocks first when the target predates the resident window.
+    fn rewind_layers(&mut self, target: usize, committed: usize) -> Result<(), LlmError> {
+        for (layer_index, (layer_plan, state)) in
+            self.plan.layers().iter().zip(&mut self.layers).enumerate()
+        {
+            match (layer_plan, state) {
+                (LayerPlan::Kv(plan), LayerState::Kv(kv)) => {
+                    let oldest = committed - kv.len();
+                    let keep = if target < oldest {
+                        let mut recoverable = oldest;
+                        while recoverable > 0
+                            && self
+                                .host_spill
+                                .contains(spill_key(layer_index, (recoverable - 1) as u64))
+                        {
+                            recoverable -= 1;
+                        }
+                        // Validated by the caller: every block in this range is resident.
+                        for token in (recoverable..target).rev() {
+                            let bytes = self
+                                .host_spill
+                                .fetch(spill_key(layer_index, token as u64))
+                                .map_err(|failure| {
+                                    error("rewind", &plan.name, "spill", &failure.to_string())
+                                })?;
+                            kv.push_front_block(plan, &bytes)?;
+                        }
+                        target - recoverable
+                    } else {
+                        target - oldest
+                    };
+                    while kv.len() > keep {
+                        kv.pop_back();
+                    }
+                }
+                (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
+                    if let Some(action) = recurrent.rewind_target(target) {
+                        recurrent.apply_rewind(target, action);
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -1351,6 +1660,12 @@ impl SequenceState {
                 _ => {}
             }
         }
+        kv_bytes = add_bytes(
+            kv_bytes,
+            self.host_spill.stats().bytes_resident as u64,
+            "sequence",
+            "host spill",
+        )?;
         let position_bytes = allocated_bytes(
             self.positions.capacity(),
             size_of::<TokenPosition>(),
@@ -1543,6 +1858,96 @@ impl SequenceState {
     }
 }
 
+/// Spill key for one KV layer's token block; token counts are u32-bounded.
+fn spill_key(layer_index: usize, token: u64) -> u64 {
+    ((layer_index as u64) << 32) | token
+}
+
+/// Bytes one token occupies in one KV layer's payload storage.
+fn kv_token_bytes(plan: &KvPlan) -> Result<usize, LlmError> {
+    let (key, value) = match plan.element_bytes {
+        0 => (
+            super::kv::q8_0_encoded_len(plan.head_dim),
+            super::kv::q8_0_encoded_len(plan.value_dim),
+        ),
+        element_bytes => (
+            checked_mul(
+                plan.head_dim,
+                element_bytes,
+                "spill",
+                &plan.name,
+                "key bytes",
+            )?,
+            checked_mul(
+                plan.value_dim,
+                element_bytes,
+                "spill",
+                &plan.name,
+                "value bytes",
+            )?,
+        ),
+    };
+    let per_head = checked_add(key, value, "spill", &plan.name, "token bytes")?;
+    checked_mul(plan.kv_heads, per_head, "spill", &plan.name, "token bytes")
+}
+
+fn take_block<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    len: usize,
+    layer: &str,
+    field: &str,
+) -> Result<&'a [u8], LlmError> {
+    let end = (*cursor)
+        .checked_add(len)
+        .ok_or_else(|| error("restore", layer, field, "offset overflow"))?;
+    let slice = bytes
+        .get(*cursor..end)
+        .ok_or_else(|| error("restore", layer, field, "block is truncated"))?;
+    *cursor = end;
+    Ok(slice)
+}
+
+fn read_f32_block(
+    bytes: &[u8],
+    cursor: &mut usize,
+    len: usize,
+    layer: &str,
+    field: &str,
+) -> Result<Vec<f32>, LlmError> {
+    let width = size_of::<f32>();
+    let raw = take_block(bytes, cursor, len * width, layer, field)?;
+    Ok(raw
+        .chunks_exact(width)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect())
+}
+
+fn read_u16_block(
+    bytes: &[u8],
+    cursor: &mut usize,
+    len: usize,
+    layer: &str,
+    field: &str,
+) -> Result<Vec<u16>, LlmError> {
+    let width = size_of::<u16>();
+    let raw = take_block(bytes, cursor, len * width, layer, field)?;
+    Ok(raw
+        .chunks_exact(width)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect())
+}
+
+fn reserve_front<T>(
+    queue: &mut VecDeque<Arc<[T]>>,
+    layer: &str,
+    field: &str,
+) -> Result<(), LlmError> {
+    queue
+        .try_reserve(1)
+        .map_err(|_| error("restore", layer, field, "allocation failed"))
+}
+
 fn snapshot_from_current(recurrent: &RecurrentState) -> RecurrentSnapshot {
     // COW: refcount bumps only; no payload is copied per token.
     RecurrentSnapshot {
@@ -1565,3 +1970,106 @@ mod tests;
 mod plan_support;
 
 pub(crate) use plan_support::*;
+
+#[cfg(test)]
+mod host_spill_tests {
+    use super::*;
+    use crate::llm::state::plan::KvPlan;
+
+    fn kv_plan(element_bytes: usize) -> StatePlan {
+        StatePlan::new(vec![LayerPlan::Kv(KvPlan {
+            name: "kv".into(),
+            query_heads: 1,
+            kv_heads: 1,
+            head_dim: 2,
+            value_dim: 2,
+            context_capacity: 64,
+            sliding_window: None,
+            element_bytes,
+        })])
+        .expect("plan")
+    }
+
+    #[allow(clippy::cast_precision_loss)] // tiny test steps are exact in f32
+    fn update(step: usize) -> TokenUpdate {
+        TokenUpdate {
+            segment: 0,
+            layers: vec![LayerUpdate {
+                key: vec![step as f32; 2],
+                value: vec![-(step as f32) - 0.5; 2],
+                convolution: Vec::new(),
+                matrices: Vec::new(),
+            }],
+        }
+    }
+
+    fn append(state: &mut SequenceState, steps: std::ops::Range<usize>) {
+        let cancel = RequestCancel::new();
+        for step in steps {
+            state.decode(update(step), &cancel).expect("decode");
+        }
+    }
+
+    #[test]
+    fn zero_budget_is_a_noop() {
+        let mut state = SequenceState::new(kv_plan(4), 0).expect("state");
+        append(&mut state, 0..8);
+        assert_eq!(state.host_spill_cap_bytes(), 0);
+        assert_eq!(state.host_spill_stats(), HostSpillStats::default());
+        assert_eq!(
+            state.attention_views("kv").expect("views").positions.len(),
+            8
+        );
+    }
+
+    #[test]
+    fn budget_caps_resident_kv_and_spills_oldest() {
+        // f32, 1 head, head_dim = value_dim = 2 -> 16 payload bytes per token.
+        let mut state = SequenceState::new(kv_plan(4), 0)
+            .expect("state")
+            .with_host_spill_budget(32)
+            .expect("budget");
+        append(&mut state, 0..6);
+        assert_eq!(
+            state.attention_views("kv").expect("views").positions.len(),
+            2
+        );
+        let stats = state.host_spill_stats();
+        assert!(stats.bytes_resident <= 32);
+        assert!(stats.bytes_high_water <= 32);
+        assert_eq!(stats.spills, 4);
+        assert_eq!(stats.evictions, 2, "spill cap holds two blocks");
+    }
+
+    #[test]
+    fn rewind_restores_spilled_blocks_exactly() {
+        // f16: 8 payload bytes per token; budget 40 keeps 5 resident.
+        let plan = kv_plan(2);
+        let cancel = RequestCancel::new();
+        let mut reference = SequenceState::new(plan.clone(), 0).expect("reference");
+        let mut state = SequenceState::new(plan, 0)
+            .expect("state")
+            .with_host_spill_budget(40)
+            .expect("budget");
+        for step in 0..10 {
+            reference.decode(update(step), &cancel).expect("reference");
+            state.decode(update(step), &cancel).expect("state");
+        }
+        state.rewind(3).expect("rewind across spilled blocks");
+        reference.rewind(3).expect("reference rewind");
+        let restored = state.attention_views("kv").expect("restored");
+        let wanted = reference.attention_views("kv").expect("wanted");
+        assert_eq!(restored.positions, wanted.positions);
+        assert_eq!(restored.keys, wanted.keys);
+        assert_eq!(restored.values, wanted.values);
+    }
+
+    #[test]
+    fn budget_below_one_token_block_is_refused() {
+        let state = SequenceState::new(kv_plan(4), 0).expect("state");
+        let failure = state
+            .with_host_spill_budget(8)
+            .expect_err("16-byte token block cannot fit an 8-byte cap");
+        assert!(failure.to_string().contains("cannot hold one token block"));
+    }
+}
