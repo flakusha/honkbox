@@ -1335,7 +1335,7 @@ fn prefill_with(
 #[derive(Debug, Clone)]
 enum Qwen4LayerState {
     Gdn(Qwen35GdnState),
-    Qsa(QsaState),
+    Qsa(Box<QsaState>),
 }
 
 impl Qwen4LayerState {
@@ -1404,7 +1404,7 @@ impl Qwen4State {
                         .ok_or_else(|| invalid("layers", "missing GDN head layout"))?;
                     Qwen4LayerState::Gdn(Qwen35GdnState::new_dims(&hybrid, &dims)?)
                 }
-                Qwen4BlockKind::Qsa => Qwen4LayerState::Qsa(QsaState::new(geometry)?),
+                Qwen4BlockKind::Qsa => Qwen4LayerState::Qsa(Box::new(QsaState::new(geometry)?)),
             };
             layers.push(state);
         }

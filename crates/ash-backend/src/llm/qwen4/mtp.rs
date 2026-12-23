@@ -200,7 +200,7 @@ impl MtpState {
             .ok_or_else(|| invalid("mtp", "draft sidecar missing"))?;
         mtp.validate(geometry)?;
         Ok(Self {
-            layer: Qwen4LayerState::Qsa(QsaState::new(geometry)?),
+            layer: Qwen4LayerState::Qsa(Box::new(QsaState::new(geometry)?)),
             streams: vec![0.0; geometry.hc_dim()],
         })
     }
