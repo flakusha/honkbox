@@ -73,4 +73,17 @@ ticket tracks that work.
 
 ## Outcome
 
-Verified 2026-12-23 (ironout-docs, `tree/ironout-2026-12-23`): code landed on this branch. `StreamExitReason` (`Completed|Cancelled|Deadline|ClientDisconnected|TranscribeError`) and `stream_exit_on_break` at `crates/server/src/routes/audio_transcriptions.rs:391-408`; `StreamWindowPlan`/`note_stream_exit` at `:424-466`; exit recording and per-run event at `:642-702`; admission-wait label is the route's own `/v1/audio/transcriptions` at `:609-612`. No wire/DTO change (`TranscriptionStreamEvent` untouched). Tests at `crates/server/src/routes/audio_transcriptions/stream_tests.rs:61-106` cover fixed/VAD plans, cancel-vs-deadline, and all five distinct exit outcomes. Verified by reading the code; no new test run. The `audio-vad`-off build box rests on unchanged feature gating and CI, not on a run in this docs-only lane (no cargo run).
+Verified 2026-12-23 (ironout-docs, `tree/ironout-2026-12-23`): code
+landed on this branch. `StreamExitReason`
+(`Completed|Cancelled|Deadline|ClientDisconnected|TranscribeError`) and
+`stream_exit_on_break` at
+`crates/server/src/routes/audio_transcriptions.rs:391-408`;
+`StreamWindowPlan`/`note_stream_exit` at `:424-466`; exit recording and
+per-run event at `:642-702`; admission-wait label is the route's own
+`/v1/audio/transcriptions` at `:609-612`. No wire/DTO change
+(`TranscriptionStreamEvent` untouched). Tests at
+`crates/server/src/routes/audio_transcriptions/stream_tests.rs:61-106`
+cover fixed/VAD plans, cancel-vs-deadline, and all five distinct exit
+outcomes. Verified by reading the code; no new test run. The
+`audio-vad`-off build box rests on unchanged feature gating and CI,
+not on a run in this docs-only lane (no cargo run).

@@ -76,4 +76,13 @@ ticket tracks that work.
 
 ## Outcome
 
-Verified 2026-12-23 (ironout-docs, `tree/ironout-2026-12-23`): code landed on this branch. Shared resolver `audiocpp_session_threads` plus the pure core `resolve_session_threads`/`parse_session_threads`/`clamp_session_threads` (clamp `[1, 16]`) at `crates/audio-worker/src/audiocpp.rs:36,42-99`; all three callsites use it (`audiocpp.rs:220`, `audiocpp_tts.rs:125`, `audiocpp_diar.rs:291`); env row at `docs/guide/configuration.md:376`; resolver unit tests at `audiocpp.rs:259-351`. Verified by reading the code and its tests; no new test run. The two build/check boxes rest on unchanged feature gating and CI, not on a run in this docs-only lane (no cargo run).
+Verified 2026-12-23 (ironout-docs, `tree/ironout-2026-12-23`): code
+landed on this branch. Shared resolver `audiocpp_session_threads` plus
+the pure core `resolve_session_threads`/`parse_session_threads`/
+`clamp_session_threads` (clamp `[1, 16]`) at
+`crates/audio-worker/src/audiocpp.rs:36,42-99`; all three callsites use
+it (`audiocpp.rs:220`, `audiocpp_tts.rs:125`, `audiocpp_diar.rs:291`);
+env row at `docs/guide/configuration.md:376`; resolver unit tests at
+`audiocpp.rs:259-351`. Verified by reading the code and its tests; no
+new test run. The two build/check boxes rest on unchanged feature
+gating and CI, not on a run in this docs-only lane (no cargo run).
