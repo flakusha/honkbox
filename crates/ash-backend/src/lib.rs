@@ -163,6 +163,11 @@ pub enum VkError {
     NoDevices,
     /// Physical devices exist but none exposes a compute-capable queue family.
     NoComputeQueue,
+    /// `CpuOnly` policy requested but no compute-capable CPU Vulkan device exists.
+    NoCpuDevice {
+        /// Device types seen during enumeration (for diagnostics).
+        seen: String,
+    },
 }
 
 #[cfg(feature = "ash-compute")]
@@ -219,6 +224,9 @@ impl std::fmt::Display for VkError {
             ),
             Self::NoDevices => write!(f, "no vulkan physical devices found"),
             Self::NoComputeQueue => write!(f, "no physical device with a compute queue family"),
+            Self::NoCpuDevice { seen } => {
+                write!(f, "no CPU Vulkan device found (saw: {seen})")
+            }
         }
     }
 }

@@ -331,6 +331,24 @@ impl PhysicalDeviceInfo {
             storage_range: storage_range.min(u64::from(self.limits.max_storage_buffer_range)),
         })
     }
+
+    /// Stable, loggable capability snapshot for this physical device.
+    pub fn snapshot(&self, enabled_features: RequestedFeatures) -> DeviceCapabilitySnapshot {
+        DeviceCapabilitySnapshot {
+            name: self.name.clone(),
+            device_type: self.device_type,
+            vendor_id: self.vendor_id,
+            device_id: self.device_id,
+            api_version: self.properties.api_version,
+            vram_bytes: self.vram_bytes,
+            compute_queue_family: self.compute_queue_family,
+            features: self.features,
+            enabled_features,
+            subgroup_size: self.features.subgroup_size,
+            max_compute_work_group_count: self.limits.max_compute_work_group_count,
+            max_storage_buffer_range: u64::from(self.limits.max_storage_buffer_range),
+        }
+    }
 }
 
 /// Driver-reported device name as UTF-8 (Vulkan pads with NUL; lossy on the
@@ -378,6 +396,100 @@ fn query_features(
     }
 }
 
+/// Runtime device-selection policy. `Auto` preserves historical ranking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DevicePolicy {
+    /// Discrete > integrated > virtual > cpu > other, best compute-capable device.
+    #[default]
+    Auto,
+    /// Prefer discrete GPUs; fall back to normal ranking when none exists.
+    PreferDiscrete,
+    /// Prefer integrated GPUs; fall back to normal ranking when none exists.
+    PreferIntegrated,
+    /// Only `DeviceType::Cpu` devices. Errors when no CPU Vulkan ICD exists.
+    CpuOnly,
+    /// Prefer non-CPU (GPU-class) devices; allow CPU only when none exist.
+    AllowCpuFallback,
+}
+
+impl DevicePolicy {
+    /// Read `HONKBOX_ASH_DEVICE_POLICY` (case-insensitive). Unknown/missing => `Auto`.
+    pub fn from_env() -> Self {
+        std::env::var("HONKBOX_ASH_DEVICE_POLICY")
+            .ok()
+            .and_then(|v| Self::parse(&v))
+            .unwrap_or(Self::Auto)
+    }
+
+    /// Parse a policy name (`auto`, `prefer-discrete`, `prefer-integrated`,
+    /// `cpu-only`, `allow-cpu-fallback`). Returns `None` for unknown names.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "prefer-discrete" | "prefer_discrete" | "discrete" => Some(Self::PreferDiscrete),
+            "prefer-integrated" | "prefer_integrated" | "integrated" => {
+                Some(Self::PreferIntegrated)
+            }
+            "cpu-only" | "cpu_only" | "cpu" => Some(Self::CpuOnly),
+            "allow-cpu-fallback" | "allow_cpu_fallback" | "cpu-fallback" => {
+                Some(Self::AllowCpuFallback)
+            }
+            _ => None,
+        }
+    }
+
+    /// Stable config name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::PreferDiscrete => "prefer-discrete",
+            Self::PreferIntegrated => "prefer-integrated",
+            Self::CpuOnly => "cpu-only",
+            Self::AllowCpuFallback => "allow-cpu-fallback",
+        }
+    }
+}
+
+impl std::fmt::Display for DevicePolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Stable, loggable snapshot of a selected Vulkan device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCapabilitySnapshot {
+    pub name: String,
+    pub device_type: DeviceType,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub api_version: u32,
+    pub vram_bytes: u64,
+    pub compute_queue_family: Option<u32>,
+    pub features: DeviceFeatures,
+    pub enabled_features: RequestedFeatures,
+    pub subgroup_size: u32,
+    pub max_compute_work_group_count: [u32; 3],
+    pub max_storage_buffer_range: u64,
+}
+
+fn device_types_seen(devices: &[PhysicalDeviceInfo]) -> String {
+    if devices.is_empty() {
+        return "none".to_owned();
+    }
+    let mut seen: Vec<String> = devices
+        .iter()
+        .map(|d| format!("{:?}", d.device_type).to_ascii_lowercase())
+        .collect();
+    seen.sort();
+    seen.dedup();
+    seen.join(",")
+}
+
+fn rank_key(d: &PhysicalDeviceInfo) -> (DeviceType, u64, std::cmp::Reverse<u32>) {
+    (d.device_type, d.vram_bytes, std::cmp::Reverse(d.device_id))
+}
+
 /// Selection policy (design note §6): prefer discrete over
 /// integrated over cpu, then more device-local VRAM, then the lower device
 /// id as a deterministic tie-break. Only compute-capable devices qualify —
@@ -389,14 +501,52 @@ fn query_features(
 /// last of equal maxima). A stable tie-break needs a per-device UUID (e.g. `VK_KHR` deviceUUID), deferred until the instance
 /// requests extensions (P1 allocator work).
 pub fn select_device(devices: &[PhysicalDeviceInfo]) -> Result<&PhysicalDeviceInfo, VkError> {
+    select_device_with_policy(devices, DevicePolicy::Auto)
+}
+
+/// Policy-aware device selection. `CpuOnly` never falls back to GPU; missing
+/// CPU ICD returns [`VkError::NoCpuDevice`] with the enumerated device types.
+pub fn select_device_with_policy(
+    devices: &[PhysicalDeviceInfo],
+    policy: DevicePolicy,
+) -> Result<&PhysicalDeviceInfo, VkError> {
     if devices.is_empty() {
         return Err(VkError::NoDevices);
     }
-    devices
-        .iter()
-        .filter(|d| d.compute_queue_family.is_some())
-        .max_by_key(|d| (d.device_type, d.vram_bytes, std::cmp::Reverse(d.device_id)))
-        .ok_or(VkError::NoComputeQueue)
+    let compute = || devices.iter().filter(|d| d.compute_queue_family.is_some());
+    let pick = match policy {
+        DevicePolicy::Auto | DevicePolicy::PreferDiscrete => compute().max_by_key(|d| rank_key(d)),
+        DevicePolicy::PreferIntegrated => compute().max_by_key(|d| {
+            let preferred = d.device_type == DeviceType::Integrated;
+            (
+                preferred,
+                d.device_type,
+                d.vram_bytes,
+                std::cmp::Reverse(d.device_id),
+            )
+        }),
+        DevicePolicy::CpuOnly => compute()
+            .filter(|d| d.device_type == DeviceType::Cpu)
+            .max_by_key(|d| (d.vram_bytes, std::cmp::Reverse(d.device_id))),
+        DevicePolicy::AllowCpuFallback => compute().max_by_key(|d| {
+            let gpu_class = matches!(
+                d.device_type,
+                DeviceType::Discrete | DeviceType::Integrated | DeviceType::Virtual
+            );
+            (
+                gpu_class,
+                d.device_type,
+                d.vram_bytes,
+                std::cmp::Reverse(d.device_id),
+            )
+        }),
+    };
+    pick.ok_or_else(|| match policy {
+        DevicePolicy::CpuOnly => VkError::NoCpuDevice {
+            seen: device_types_seen(devices),
+        },
+        _ => VkError::NoComputeQueue,
+    })
 }
 
 /// Owned Vulkan context: loader, headless instance, logical device, and the
@@ -461,20 +611,44 @@ impl VulkanDevice {
     /// [`VkError::NoDevices`], [`VkError::NoComputeQueue`], or wrapped API
     /// failures ([`VkError::Instance`] / [`VkError::Device`]).
     pub fn headless() -> Result<Self, VkError> {
-        Self::headless_index(None)
+        Self::headless_with_policy(DevicePolicy::Auto)
+    }
+
+    /// Headless init using `HONKBOX_ASH_DEVICE_POLICY` (defaults to `Auto`).
+    pub fn headless_from_env() -> Result<Self, VkError> {
+        Self::headless_with_policy(DevicePolicy::from_env())
+    }
+
+    /// Headless init with an explicit device-selection policy.
+    pub fn headless_with_policy(policy: DevicePolicy) -> Result<Self, VkError> {
+        Self::headless_with_policy_index(policy, None)
+    }
+
+    /// Convenience: select only a CPU Vulkan ICD (`CpuOnly` policy).
+    pub fn headless_cpu_only() -> Result<Self, VkError> {
+        Self::headless_with_policy(DevicePolicy::CpuOnly)
     }
 
     /// Test-only selector for same-window A/B benchmarks: `Some(index)` picks
     /// exactly that enumerated device, `None` uses the normal preference.
     #[doc(hidden)]
     pub fn headless_index(index: Option<usize>) -> Result<Self, VkError> {
+        Self::headless_with_policy_index(DevicePolicy::Auto, index)
+    }
+
+    /// Policy-aware headless init with optional explicit device index.
+    #[doc(hidden)]
+    pub fn headless_with_policy_index(
+        policy: DevicePolicy,
+        index: Option<usize>,
+    ) -> Result<Self, VkError> {
         let entry = raw::load_entry()?;
         let instance_version = raw::instance_version(&entry)?;
         let instance = raw::create_instance(&entry)?;
         let devices = PhysicalDeviceInfo::enumerate(&instance)?;
         let info = match index {
             Some(index) => devices.get(index).ok_or(VkError::NoDevices)?.clone(),
-            None => select_device(&devices)?.clone(),
+            None => select_device_with_policy(&devices, policy)?.clone(),
         };
         let queue_family = info
             .compute_queue_family
@@ -581,6 +755,11 @@ impl VulkanDevice {
     /// ([`RequestedFeatures::NONE`] for the baseline F32 device).
     pub fn enabled_features(&self) -> RequestedFeatures {
         self.enabled_features
+    }
+
+    /// Stable, loggable capability snapshot of the selected device.
+    pub fn snapshot(&self) -> DeviceCapabilitySnapshot {
+        self.info.snapshot(self.enabled_features)
     }
 
     /// The cache every pipeline of this device is created against (a null
@@ -728,6 +907,119 @@ pub(crate) mod tests {
     #[test]
     fn selection_reports_empty_enumeration() {
         assert!(matches!(select_device(&[]), Err(VkError::NoDevices)));
+    }
+
+    #[test]
+    fn policy_default_is_auto() {
+        assert_eq!(DevicePolicy::default(), DevicePolicy::Auto);
+    }
+
+    #[test]
+    fn policy_parse_accepts_known_names() {
+        assert_eq!(DevicePolicy::parse("auto"), Some(DevicePolicy::Auto));
+        assert_eq!(DevicePolicy::parse("cpu-only"), Some(DevicePolicy::CpuOnly));
+        assert_eq!(DevicePolicy::parse("cpu_only"), Some(DevicePolicy::CpuOnly));
+        assert_eq!(DevicePolicy::parse("CPU"), Some(DevicePolicy::CpuOnly));
+        assert_eq!(
+            DevicePolicy::parse("prefer-integrated"),
+            Some(DevicePolicy::PreferIntegrated)
+        );
+        assert_eq!(
+            DevicePolicy::parse("allow-cpu-fallback"),
+            Some(DevicePolicy::AllowCpuFallback)
+        );
+        assert_eq!(DevicePolicy::parse("nope"), None);
+    }
+
+    #[test]
+    fn auto_policy_preserves_existing_ranking() {
+        let devices = [
+            fake_info(DeviceType::Integrated, 16 << 30, 1, true),
+            fake_info(DeviceType::Discrete, 8 << 30, 2, true),
+            fake_info(DeviceType::Discrete, 24 << 30, 3, true),
+            fake_info(DeviceType::Cpu, 1 << 30, 4, true),
+        ];
+        let picked = select_device_with_policy(&devices, DevicePolicy::Auto)
+            .expect("a compute-capable device exists");
+        assert_eq!(
+            picked.device_id, 3,
+            "auto keeps discrete-with-most-VRAM ranking"
+        );
+    }
+
+    #[test]
+    fn cpu_only_policy_selects_cpu_device() {
+        let devices = [
+            fake_info(DeviceType::Discrete, 24 << 30, 1, true),
+            fake_info(DeviceType::Cpu, 1 << 30, 2, true),
+            fake_info(DeviceType::Integrated, 16 << 30, 3, true),
+        ];
+        let picked =
+            select_device_with_policy(&devices, DevicePolicy::CpuOnly).expect("cpu device exists");
+        assert_eq!(picked.device_type, DeviceType::Cpu);
+        assert_eq!(picked.device_id, 2);
+    }
+
+    #[test]
+    fn cpu_only_policy_errors_when_no_cpu_device() {
+        let devices = [
+            fake_info(DeviceType::Discrete, 24 << 30, 1, true),
+            fake_info(DeviceType::Integrated, 16 << 30, 2, true),
+        ];
+        let err =
+            select_device_with_policy(&devices, DevicePolicy::CpuOnly).expect_err("no cpu device");
+        assert!(matches!(err, VkError::NoCpuDevice { .. }));
+        let msg = err.to_string();
+        assert!(msg.contains("no CPU Vulkan device found"));
+        assert!(msg.contains("discrete"));
+    }
+
+    #[test]
+    fn cpu_only_policy_ignores_non_compute_cpu() {
+        let devices = [fake_info(DeviceType::Cpu, 1 << 30, 1, false)];
+        let err = select_device_with_policy(&devices, DevicePolicy::CpuOnly)
+            .expect_err("cpu without compute queue is not selectable");
+        assert!(matches!(err, VkError::NoCpuDevice { .. }));
+    }
+
+    #[test]
+    fn prefer_integrated_policy_picks_integrated() {
+        let devices = [
+            fake_info(DeviceType::Discrete, 24 << 30, 1, true),
+            fake_info(DeviceType::Integrated, 8 << 30, 2, true),
+            fake_info(DeviceType::Cpu, 1 << 30, 3, true),
+        ];
+        let picked = select_device_with_policy(&devices, DevicePolicy::PreferIntegrated)
+            .expect("integrated exists");
+        assert_eq!(picked.device_type, DeviceType::Integrated);
+    }
+
+    #[test]
+    fn allow_cpu_fallback_prefers_gpu_then_cpu() {
+        let devices = [
+            fake_info(DeviceType::Cpu, 64 << 30, 1, true),
+            fake_info(DeviceType::Integrated, 1 << 30, 2, true),
+        ];
+        let picked = select_device_with_policy(&devices, DevicePolicy::AllowCpuFallback)
+            .expect("gpu exists");
+        assert_eq!(picked.device_type, DeviceType::Integrated);
+
+        let cpu_only_env = [fake_info(DeviceType::Cpu, 64 << 30, 1, true)];
+        let picked = select_device_with_policy(&cpu_only_env, DevicePolicy::AllowCpuFallback)
+            .expect("cpu fallback allowed");
+        assert_eq!(picked.device_type, DeviceType::Cpu);
+    }
+
+    #[test]
+    fn snapshot_captures_device_capabilities() {
+        let dev = fake_info(DeviceType::Cpu, 2 << 30, 42, true);
+        let snap = dev.snapshot(RequestedFeatures::NONE);
+        assert_eq!(snap.name, "fake-42");
+        assert_eq!(snap.device_type, DeviceType::Cpu);
+        assert_eq!(snap.vram_bytes, 2 << 30);
+        assert_eq!(snap.subgroup_size, 8);
+        assert_eq!(snap.max_compute_work_group_count, [65535; 3]);
+        assert_eq!(snap.enabled_features, RequestedFeatures::NONE);
     }
 
     fn demanding_req() -> CapacityRequirements {
@@ -990,7 +1282,12 @@ pub(crate) mod tests {
                 );
             }
             // Unavailable environment: not a test failure.
-            Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            Err(
+                VkError::Loader(_)
+                | VkError::NoDevices
+                | VkError::NoComputeQueue
+                | VkError::NoCpuDevice { .. },
+            ) => {
                 eprintln!("skipping headless smoke: no usable Vulkan environment");
             }
             // Real API failures indicate a bug in this crate: fail loudly.
