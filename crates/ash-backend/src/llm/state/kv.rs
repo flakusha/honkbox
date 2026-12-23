@@ -285,4 +285,35 @@ mod tests {
             assert!((a - b).abs() <= quantum, "i={i} a={a} b={b}");
         }
     }
+
+    #[test]
+    fn f16_storage_halves_f32_bytes_within_declared_tolerance() {
+        // f16 carries 11 significand bits, so round-to-nearest keeps the
+        // relative error at or below 2^-11.
+        const F16_RELATIVE: f32 = 1.0 / 2048.0;
+        let values: Vec<f32> = (0..96)
+            .map(|index| {
+                let step = f32::from(i16::try_from(index).expect("small index")) - 48.0;
+                step * 0.713
+            })
+            .collect();
+        let halves = encode_f16(&values);
+        let f32_bytes = values.len() * std::mem::size_of::<f32>();
+        let f16_bytes = halves.len() * std::mem::size_of::<u16>();
+        assert_eq!(
+            f16_bytes * 2,
+            f32_bytes,
+            "f16 storage must be exactly half the f32 bytes"
+        );
+        let mut decoded = Vec::new();
+        decode_f16_into(&halves, &mut decoded);
+        assert_eq!(decoded.len(), values.len());
+        for (&raw, &stored) in values.iter().zip(&decoded) {
+            let tolerance = raw.abs() * F16_RELATIVE + 1e-6;
+            assert!(
+                (raw - stored).abs() <= tolerance,
+                "raw={raw} stored={stored} tolerance={tolerance}"
+            );
+        }
+    }
 }

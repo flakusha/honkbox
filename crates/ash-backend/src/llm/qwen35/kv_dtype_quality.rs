@@ -215,4 +215,31 @@ fn qwen35_kv_dtype_decode_quality_and_bytes() {
         f16_run.kv_bytes,
         q8_run.kv_bytes
     );
+
+    assert_eq!(
+        f16_run.kv_bytes * 2,
+        f32_run.kv_bytes,
+        "f16 KV storage must be exactly half of f32 for the same shape"
+    );
+}
+
+#[test]
+fn qwen35_kv_dtype_widths_are_explicit_and_refuse_unknown() {
+    assert_eq!(
+        Qwen35KvDtype::default(),
+        Qwen35KvDtype::F32,
+        "f16 KV storage is opt-in; f32 stays the default"
+    );
+    for dtype in [Qwen35KvDtype::F32, Qwen35KvDtype::F16, Qwen35KvDtype::Q8_0] {
+        assert_eq!(
+            Qwen35KvDtype::from_element_bytes(dtype.element_bytes()).expect("known width"),
+            dtype
+        );
+    }
+    for width in [1, 3, 5, 8, usize::MAX] {
+        assert!(
+            Qwen35KvDtype::from_element_bytes(width).is_err(),
+            "unsupported width {width} must be refused, never defaulted"
+        );
+    }
 }

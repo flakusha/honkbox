@@ -43,6 +43,24 @@ impl Qwen35KvDtype {
             Self::Q8_0 => 0,
         }
     }
+
+    /// Resolve an explicit element-width request, refusing unknown widths.
+    ///
+    /// A KV storage dtype is never silently downgraded or upgraded: an
+    /// unsupported request is an error, not a fallback to f32.
+    pub fn from_element_bytes(element_bytes: usize) -> Result<Self, VkError> {
+        match element_bytes {
+            4 => Ok(Self::F32),
+            2 => Ok(Self::F16),
+            0 => Ok(Self::Q8_0),
+            other => Err(invalid(
+                "kv dtype",
+                &format!(
+                    "unsupported element width {other}; expected 4 (f32), 2 (f16), or 0 (q8_0)"
+                ),
+            )),
+        }
+    }
 }
 
 /// Request-local Qwen3.5 gated-attention K/V cache.
@@ -101,6 +119,7 @@ impl Qwen35AttentionState {
         geometry: &Qwen35Geometry,
         element_bytes: usize,
     ) -> Result<Self, VkError> {
+        let kv_dtype = Qwen35KvDtype::from_element_bytes(element_bytes)?;
         geometry.validate()?;
         let plan = StatePlan::new(vec![LayerPlan::Kv(KvPlan {
             name: LAYER.into(),
@@ -110,7 +129,7 @@ impl Qwen35AttentionState {
             value_dim: geometry.head_dim,
             context_capacity: geometry.max_tokens,
             sliding_window: None,
-            element_bytes,
+            element_bytes: kv_dtype.element_bytes(),
         })])
         .map_err(state_error)?;
         Ok(Self {
