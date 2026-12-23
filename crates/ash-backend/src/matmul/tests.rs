@@ -600,9 +600,10 @@ fn q4k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
     let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
 
     let cases = [
+        (1usize, 256usize, 1usize), // 1 block total: odd count, smallest word-read tail
         (1usize, 256usize, 5usize), // decode-like rows=1, tail-ish cols
         (3usize, 256usize, 9usize), // prefill-like rows>1, odd cols
-        (2usize, 512usize, 1usize), // two blocks per row, tail output col
+        (2usize, 512usize, 1usize), // two blocks per row, tail output col (even total)
         (5usize, 256usize, 3usize), // rows and cols both off the 8x8 tile
     ];
     for (rows, inner, cols) in cases {
@@ -729,9 +730,10 @@ fn q6k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
     let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
 
     let cases = [
+        (1usize, 256usize, 1usize), // 1 block total: odd count, smallest word-read tail
         (1usize, 256usize, 5usize), // decode-like rows=1, tail-ish cols
         (3usize, 256usize, 9usize), // prefill-like rows>1, odd cols
-        (2usize, 512usize, 1usize), // two blocks per row, tail output col
+        (2usize, 512usize, 1usize), // two blocks per row, tail output col (even total)
         (5usize, 256usize, 3usize), // rows and cols both off the 8x8 tile
     ];
     for (rows, inner, cols) in cases {
@@ -858,9 +860,10 @@ fn q5k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
     let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
 
     let cases = [
+        (1usize, 256usize, 1usize), // 1 block total: odd count, smallest word-read tail
         (1usize, 256usize, 5usize), // decode-like rows=1, tail-ish cols
         (3usize, 256usize, 9usize), // prefill-like rows>1, odd cols
-        (2usize, 512usize, 1usize), // two blocks per row, tail output col
+        (2usize, 512usize, 1usize), // two blocks per row, tail output col (even total)
         (5usize, 256usize, 3usize), // rows and cols both off the 8x8 tile
     ];
     for (rows, inner, cols) in cases {
