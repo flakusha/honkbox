@@ -18,7 +18,11 @@
 //!   kept up to the current token.
 //!
 //! The sparse consumer reuses the Qwen3.5 attention state: the gathered cells
-//! become an additive mask row handed to [`Qwen35AttentionState::append_masked`].
+//! become sorted half-open key ranges handed to
+//! [`Qwen35AttentionState::append_sparse_masked`], which walks the key axis in
+//! fixed tiles with an online softmax. Per-token mask memory is therefore
+//! `O(selected entries + key block)` - one range per selected pool plus the
+//! partial own group - instead of one additive value per context token.
 
 use super::{Qwen4Geometry, area, invalid, require_finite, require_len};
 use crate::VkError;
@@ -404,6 +408,55 @@ pub fn mask_row(cells: &[u32], keys: usize) -> Vec<f32> {
     mask
 }
 
+/// One token's QSA selection as sorted, merged, half-open KV cell ranges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QsaSparseSelection {
+    /// Selected pool ids, best first.
+    pub groups: Vec<usize>,
+    /// Sorted, merged, half-open key ranges actually attended.
+    pub ranges: Vec<(u32, u32)>,
+}
+
+/// Sorted, merged, half-open KV cell ranges for the selected pools plus the
+/// query's own partial group.
+///
+/// The ranges name exactly the cells [`gather_cells`] returns (minus its
+/// `u32::MAX` tail padding), so a consumer attends the same keys without a
+/// dense mask row. Memory is one range per selected pool plus the tail, at
+/// most `selected_groups + 1` entries.
+pub fn cell_ranges(
+    groups: &[usize],
+    position: usize,
+    geometry: &QsaGeometry,
+) -> Result<Vec<(u32, u32)>, VkError> {
+    let group = geometry.group;
+    let own = position / group;
+    let tail = position % group + 1;
+    let mut pools = Vec::with_capacity(groups.len() + 1);
+    for &pool in groups {
+        if pool >= own {
+            return Err(invalid("groups", "must precede the query's own group"));
+        }
+        pools.push(pool);
+    }
+    pools.push(own);
+    pools.sort_unstable();
+    let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(pools.len());
+    for pool in pools {
+        let start = pool * group;
+        let end = if pool == own {
+            own * group + tail
+        } else {
+            (pool + 1) * group
+        };
+        match ranges.last_mut() {
+            Some(last) if last.1 as usize == start => last.1 = end as u32,
+            _ => ranges.push((start as u32, end as u32)),
+        }
+    }
+    Ok(ranges)
+}
+
 /// One token's QSA selection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QsaSelection {
@@ -530,6 +583,21 @@ impl QsaIndexerState {
             mask,
         })
     }
+
+    /// Select the visible top pools as bounded key ranges.
+    ///
+    /// Equivalent to [`Self::select`] but the result costs one range per
+    /// selected pool instead of one mask value per context token.
+    pub fn select_ranges(
+        &self,
+        query: &[f32],
+        position: u64,
+    ) -> Result<QsaSparseSelection, VkError> {
+        let scores = self.scores(query, position)?;
+        let groups = top_pools(&scores, self.geometry.selected_groups());
+        let ranges = cell_ranges(&groups, position as usize, &self.geometry)?;
+        Ok(QsaSparseSelection { groups, ranges })
+    }
 }
 
 /// One QSA block's request state: the Qwen3.5 KV cache plus its indexer cache.
@@ -577,7 +645,7 @@ impl QsaState {
         self.attention.kv_bytes()
     }
 
-    /// Append one valid token: index it, select the sparse key set, and run
+    /// Append one valid token: index it, select the sparse key ranges, and run
     /// the gated attention over exactly those keys.
     pub fn attend(
         &mut self,
@@ -591,8 +659,8 @@ impl QsaState {
     }
 
     /// GPU twin of [`Self::attend`]: the indexer projections and the attention
-    /// input/output projections dispatch on `matmul`; pooling, selection, mask
-    /// and softmax stay on the host. GPU errors propagate - no CPU fallback.
+    /// input/output projections dispatch on `matmul`; pooling, selection and
+    /// softmax stay on the host. GPU errors propagate - no CPU fallback.
     ///
     /// # Errors
     ///
@@ -625,22 +693,22 @@ impl QsaState {
             let query = queries_on(x, 1, position, geometry, weights, matmul)?;
             let raw = raw_keys_on(x, 1, geometry, weights, matmul)?;
             self.indexer.push_key(&raw, position, geometry, weights)?;
-            let selection = self.indexer.select(&query, position)?;
+            let selection = self.indexer.select_ranges(&query, position)?;
             let hybrid = geometry.hybrid_geometry();
             match matmul {
-                Some(matmul) => self.attention.append_masked_gpu(
+                Some(matmul) => self.attention.append_sparse_masked_gpu(
                     x,
                     &hybrid,
                     attention,
-                    Some(&selection.mask),
+                    &selection.ranges,
                     matmul,
                     cancel,
                 ),
-                None => self.attention.append_masked(
+                None => self.attention.append_sparse_masked(
                     x,
                     &hybrid,
                     attention,
-                    Some(&selection.mask),
+                    &selection.ranges,
                     cancel,
                 ),
             }

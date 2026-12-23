@@ -96,6 +96,83 @@ impl Clone for Qwen35AttentionState {
     }
 }
 
+/// Additive mask source for one query row over its causal key prefix.
+///
+/// `Ranges` names only the kept cells, so a sparse row costs
+/// `ranges.len()` entries instead of one value per context token; `Dense`
+/// keeps the original full row.
+#[derive(Debug, Clone)]
+pub(super) enum MaskRow<'a> {
+    /// One additive value per key.
+    Dense(Cow<'a, [f32]>),
+    /// Sorted, merged, half-open kept ranges; every other key is blocked.
+    Ranges(&'a [(u32, u32)]),
+}
+
+impl MaskRow<'_> {
+    /// Reject a row that does not describe exactly `key_rows` keys.
+    fn validate(&self, key_rows: usize) -> Result<(), VkError> {
+        const FIELD: &str = "attention";
+        match self {
+            Self::Dense(row) => {
+                require_len(row.len(), key_rows, "mask")?;
+                if row
+                    .iter()
+                    .any(|value| value.is_nan() || *value == f32::INFINITY)
+                {
+                    return Err(invalid(FIELD, "mask must be finite or negative infinity"));
+                }
+            }
+            Self::Ranges(ranges) => {
+                let mut end = 0;
+                for &(start, stop) in *ranges {
+                    let (start, stop) = (start as usize, stop as usize);
+                    if start < end || stop <= start || stop > key_rows {
+                        return Err(invalid(
+                            "mask_ranges",
+                            "must be sorted, merged, non-empty and within the key prefix",
+                        ));
+                    }
+                    end = stop;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Write the additive values for `[start, start + out.len())` into `out`.
+    fn fill(&self, start: usize, out: &mut [f32]) {
+        match self {
+            Self::Dense(row) => out.copy_from_slice(&row[start..start + out.len()]),
+            Self::Ranges(ranges) => {
+                out.fill(f32::NEG_INFINITY);
+                let mut index = ranges.partition_point(|&(_, stop)| (stop as usize) <= start);
+                while let Some(&(low, high)) = ranges.get(index) {
+                    let low = (low as usize).max(start);
+                    let high = (high as usize).min(start + out.len());
+                    if low >= high {
+                        break;
+                    }
+                    out[low - start..high - start].fill(0.0);
+                    index += 1;
+                }
+            }
+        }
+    }
+
+    /// The dense row the packed attention arms need; ranges are rejected so a
+    /// sparse call never silently expands to an `O(context)` row.
+    fn dense_row(&self) -> Result<&[f32], VkError> {
+        match self {
+            Self::Dense(row) => Ok(row),
+            Self::Ranges(_) => Err(invalid(
+                "mask_ranges",
+                "packed attention needs a dense mask row",
+            )),
+        }
+    }
+}
+
 /// Fixed per-dispatch scratch for [`tiled_attention_row`].
 ///
 /// Every buffer is sized by the key block, never by the context length, so a
@@ -106,6 +183,7 @@ struct TiledAttentionScratch {
     keys: Vec<f32>,
     values: Vec<f32>,
     scores: Vec<f32>,
+    mask: Vec<f32>,
     acc: Vec<f32>,
     max_score: Vec<f32>,
     sum_exp: Vec<f32>,
@@ -117,6 +195,7 @@ impl TiledAttentionScratch {
             keys: vec![0.0; key_block * kv_dim],
             values: vec![0.0; key_block * kv_dim],
             scores: vec![0.0; key_block],
+            mask: vec![0.0; key_block],
             acc: vec![0.0; heads * head_dim],
             max_score: vec![f32::NEG_INFINITY; heads],
             sum_exp: vec![0.0; heads],
@@ -126,7 +205,7 @@ impl TiledAttentionScratch {
     /// Scratch bytes: a function of the tile and head geometry only.
     #[cfg(test)]
     fn bytes(key_block: usize, kv_dim: usize, heads: usize, head_dim: usize) -> usize {
-        let floats = 2 * key_block * kv_dim + key_block + heads * head_dim + 2 * heads;
+        let floats = 2 * key_block * kv_dim + 2 * key_block + heads * head_dim + 2 * heads;
         floats * std::mem::size_of::<f32>()
     }
 }
@@ -135,14 +214,16 @@ impl TiledAttentionScratch {
 ///
 /// Walks the key axis in `key_block`-sized tiles and asks `fill` for one tile
 /// of token-major K/V (`[token, kv_head, head_dim]`) at a time. Only one tile
-/// of K/V, one tile of scores and one accumulator per query head are live, so
-/// per-dispatch scratch is bounded by `key_block`, not the context length.
+/// of K/V, one tile of scores, one tile of mask values and one accumulator per
+/// query head are live, so per-dispatch scratch is bounded by `key_block`, not
+/// the context length. The mask is a [`MaskRow`]: a dense row or the kept key
+/// ranges, so a sparse selection never materializes an `O(context)` row.
 /// The update recurrence matches the reference `masked_attention_rows`, so
 /// the same tile width reproduces it bit for bit.
 #[allow(clippy::too_many_arguments, clippy::float_cmp)] // rescale == 1.0 is the exact exp(0) identity shortcut
 fn tiled_attention_row(
     q: &[f32],
-    mask: &[f32],
+    mask: &MaskRow<'_>,
     out: &mut [f32],
     key_rows: usize,
     heads: usize,
@@ -162,19 +243,14 @@ fn tiled_attention_row(
     let kv_dim = area(kv_heads, head_dim, FIELD)?;
     require_len(q.len(), per_row, "query")?;
     require_len(out.len(), per_row, "output")?;
-    require_len(mask.len(), key_rows, "mask")?;
-    if mask
-        .iter()
-        .any(|value| value.is_nan() || *value == f32::INFINITY)
-    {
-        return Err(invalid(FIELD, "mask must be finite or negative infinity"));
-    }
+    mask.validate(key_rows)?;
     let mut scratch = TiledAttentionScratch::new(key_block, kv_dim, heads, head_dim);
     let scale = (head_dim as f32).sqrt();
     let mut col = 0;
     while col < key_rows {
         let tile_len = (key_rows - col).min(key_block);
         let tile_values = tile_len * kv_dim;
+        mask.fill(col, &mut scratch.mask[..tile_len]);
         fill(
             col,
             &mut scratch.keys[..tile_values],
@@ -190,7 +266,7 @@ fn tiled_attention_row(
                 for dim in 0..head_dim {
                     dot += q[base + dim] * scratch.keys[k_off + dim];
                 }
-                let score = dot / scale + mask[col + row];
+                let score = dot / scale + scratch.mask[row];
                 *slot = score;
                 tile_max = tile_max.max(score);
             }
@@ -384,7 +460,14 @@ impl Qwen35AttentionState {
         mask: Option<&[f32]>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
-        self.append_masked_with(x, geometry, weights, mask, &DecoderOps::cpu(), cancel)
+        self.append_masked_with(
+            x,
+            geometry,
+            weights,
+            mask.map(|row| MaskRow::Dense(Cow::Borrowed(row))),
+            &DecoderOps::cpu(),
+            cancel,
+        )
     }
 
     /// GPU twin of [`Self::append_masked`]: the input and output projections
@@ -402,7 +485,58 @@ impl Qwen35AttentionState {
             x,
             geometry,
             weights,
-            mask,
+            mask.map(|row| MaskRow::Dense(Cow::Borrowed(row))),
+            &DecoderOps::matmul(matmul),
+            cancel,
+        )
+    }
+
+    /// Append one valid token under a block-sparse additive mask: `kept` lists
+    /// the attended key ranges (sorted, merged, half-open, in the causal
+    /// prefix) and every other key is blocked.
+    ///
+    /// The host tiled attention path consumes the ranges tile by tile, so
+    /// per-dispatch mask memory is `O(kept.len() + key_block)`, never
+    /// `O(context)`. The packed attention arms (f16, Q8_0, device
+    /// `MaskedAttention`) need a dense row and reject ranges with an error
+    /// instead of expanding them.
+    ///
+    /// Cancellation or any attention failure restores the pre-token checkpoint.
+    pub fn append_sparse_masked(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35AttentionWeights,
+        kept: &[(u32, u32)],
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.append_masked_with(
+            x,
+            geometry,
+            weights,
+            Some(MaskRow::Ranges(kept)),
+            &DecoderOps::cpu(),
+            cancel,
+        )
+    }
+
+    /// GPU twin of [`Self::append_sparse_masked`]: the input and output
+    /// projections dispatch on `matmul`; the attention core and mask stay on
+    /// the host.
+    pub fn append_sparse_masked_gpu(
+        &mut self,
+        x: &[f32],
+        geometry: &Qwen35Geometry,
+        weights: &Qwen35AttentionWeights,
+        kept: &[(u32, u32)],
+        matmul: &MatMul,
+        cancel: &RequestCancel,
+    ) -> Result<Vec<f32>, VkError> {
+        self.append_masked_with(
+            x,
+            geometry,
+            weights,
+            Some(MaskRow::Ranges(kept)),
             &DecoderOps::matmul(matmul),
             cancel,
         )
@@ -413,7 +547,7 @@ impl Qwen35AttentionState {
         x: &[f32],
         geometry: &Qwen35Geometry,
         weights: &Qwen35AttentionWeights,
-        mask: Option<&[f32]>,
+        mask: Option<MaskRow<'_>>,
         projection: &DecoderOps<'_>,
         cancel: &RequestCancel,
     ) -> Result<Vec<f32>, VkError> {
@@ -468,6 +602,7 @@ impl Qwen35AttentionState {
             };
             let mut attended = match projection.attention {
                 Some(attention) if kv_element_bytes == Qwen35KvDtype::F16.element_bytes() => {
+                    let mask = mask.dense_row()?;
                     let halves = self
                         .sequence
                         .attention_half_views(LAYER)
@@ -492,18 +627,19 @@ impl Qwen35AttentionState {
                         &qr,
                         &half_keys,
                         &half_values,
-                        &mask,
+                        mask,
                         shape,
                     ) {
                         Ok(rows) => rows,
                         Err(VkError::InsufficientCapacity { .. }) => {
                             self.resident_blocks = None;
-                            attention.run_f16(&qr, &half_keys, &half_values, &mask, shape)?
+                            attention.run_f16(&qr, &half_keys, &half_values, mask, shape)?
                         }
                         Err(error) => return Err(error),
                     }
                 }
                 Some(attention) if kv_element_bytes == Qwen35KvDtype::Q8_0.element_bytes() => {
+                    let mask = mask.dense_row()?;
                     let blocks = self
                         .sequence
                         .attention_q8_views(LAYER)
@@ -531,18 +667,19 @@ impl Qwen35AttentionState {
                         &qr,
                         &key_blocks,
                         &value_blocks,
-                        &mask,
+                        mask,
                         shape,
                     ) {
                         Ok(rows) => rows,
                         Err(VkError::InsufficientCapacity { .. }) => {
                             self.resident_blocks = None;
-                            attention.run_q8_0(&qr, &key_blocks, &value_blocks, &mask, shape)?
+                            attention.run_q8_0(&qr, &key_blocks, &value_blocks, mask, shape)?
                         }
                         Err(error) => return Err(error),
                     }
                 }
                 Some(attention) => {
+                    let mask = mask.dense_row()?;
                     let mut keys = vec![0.0; key_rows * kv_dim];
                     let mut values = vec![0.0; key_rows * kv_dim];
                     for token in 0..key_rows {
@@ -556,13 +693,13 @@ impl Qwen35AttentionState {
                         }
                     }
                     let resident = self.resident.get_or_insert_with(ResidentKv::empty);
-                    match attention.run_resident(resident, &qr, &keys, &values, &mask, shape) {
+                    match attention.run_resident(resident, &qr, &keys, &values, mask, shape) {
                         Ok(rows) => rows,
                         // The resident buffer could not be admitted: drop it and
                         // keep the existing per-dispatch staging path.
                         Err(VkError::InsufficientCapacity { .. }) => {
                             self.resident = None;
-                            attention.run(&qr, &keys, &values, &mask, shape)?
+                            attention.run(&qr, &keys, &values, mask, shape)?
                         }
                         Err(error) => return Err(error),
                     }
@@ -635,23 +772,26 @@ impl Qwen35AttentionState {
         }
     }
 
-    /// Resolve the additive mask row: the caller's row, or the causal mask.
+    /// Resolve the additive mask: the caller's row or ranges, or the causal
+    /// dense mask.
     fn resolve_mask<'a>(
         &self,
-        mask: Option<&'a [f32]>,
+        mask: Option<MaskRow<'a>>,
         key_rows: usize,
-    ) -> Result<Cow<'a, [f32]>, VkError> {
+    ) -> Result<MaskRow<'a>, VkError> {
         match mask {
             Some(row) => {
-                require_len(row.len(), key_rows, "mask")?;
-                Ok(Cow::Borrowed(row))
+                if let MaskRow::Dense(dense) = &row {
+                    require_len(dense.len(), key_rows, "mask")?;
+                }
+                Ok(row)
             }
-            None => Ok(Cow::Owned(
+            None => Ok(MaskRow::Dense(Cow::Owned(
                 self.sequence
                     .mask(LAYER, self.sequence.len() - 1, 1, MaskMode::Causal)
                     .map_err(state_error)?
                     .values,
-            )),
+            ))),
         }
     }
 }

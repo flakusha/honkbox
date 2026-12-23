@@ -405,7 +405,7 @@ fn tiled_attention(
     let mut out = vec![0.0; heads * head_dim];
     tiled_attention_row(
         q,
-        mask,
+        &MaskRow::Dense(std::borrow::Cow::Borrowed(mask)),
         &mut out,
         mask.len(),
         heads,
@@ -552,7 +552,7 @@ fn tiled_attention_scratch_is_bounded_by_key_block_not_context() {
     let mut max_tile_rows = 0;
     tiled_attention_row(
         &q,
-        &mask,
+        &MaskRow::Dense(std::borrow::Cow::Borrowed(&mask)),
         &mut out,
         key_rows,
         heads,
@@ -586,4 +586,92 @@ fn tiled_attention_scratch_is_bounded_by_key_block_not_context() {
         "scratch must grow with the tile, not the context"
     );
     assert!(out.iter().all(|value| value.is_finite()));
+}
+
+#[test]
+fn mask_row_ranges_match_dense_values_and_reject_malformed() {
+    let key_rows = 10;
+    let ranges = [(0u32, 3u32), (5, 6), (9, 10)];
+    let mut dense = vec![f32::NEG_INFINITY; key_rows];
+    for &(start, stop) in &ranges {
+        dense[start as usize..stop as usize].fill(0.0);
+    }
+    let dense_row = MaskRow::Dense(std::borrow::Cow::Borrowed(&dense));
+    let range_row = MaskRow::Ranges(&ranges);
+    dense_row.validate(key_rows).expect("dense");
+    range_row.validate(key_rows).expect("ranges");
+    let mut dense_value = [0.0_f32; 1];
+    let mut range_value = [0.0_f32; 1];
+    for start in 0..key_rows {
+        dense_row.fill(start, &mut dense_value);
+        range_row.fill(start, &mut range_value);
+        assert_eq!(
+            dense_value[0].to_bits(),
+            range_value[0].to_bits(),
+            "key {start}"
+        );
+    }
+    for bad in [
+        vec![(1, 3), (2, 4)],
+        vec![(2, 2)],
+        vec![(0, 11)],
+        vec![(3, 5), (0, 2)],
+    ] {
+        assert!(MaskRow::Ranges(&bad).validate(key_rows).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn sparse_mask_scratch_is_bounded_by_selection_and_key_block() {
+    let heads = 4;
+    let kv_heads = 2;
+    let head_dim = 2;
+    let kv_dim = kv_heads * head_dim;
+    let key_rows = 131_072;
+    let key_block = DEFAULT_KEY_BLOCK;
+    let q = values(heads * head_dim, 1);
+    let ranges: Vec<(u32, u32)> = (0..513)
+        .map(|index| {
+            let start = index * 255;
+            (start as u32, start as u32 + 2)
+        })
+        .collect();
+    assert_eq!(ranges[512], (130_560, 130_562));
+    let mask = MaskRow::Ranges(&ranges);
+    let mut out = vec![0.0; heads * head_dim];
+    let mut max_tile_rows = 0;
+    tiled_attention_row(
+        &q,
+        &mask,
+        &mut out,
+        key_rows,
+        heads,
+        kv_heads,
+        head_dim,
+        key_block,
+        |start, keys, values_tile| {
+            max_tile_rows = max_tile_rows.max(keys.len() / kv_dim);
+            for (index, slot) in keys.iter_mut().enumerate() {
+                *slot = ((start + index) % 17) as f32 * 0.01;
+            }
+            for (index, slot) in values_tile.iter_mut().enumerate() {
+                *slot = ((start + index) % 13) as f32 * 0.01;
+            }
+            Ok(())
+        },
+    )
+    .expect("tiled attention over a long sparse row");
+    assert_eq!(max_tile_rows, key_block);
+    assert!(out.iter().all(|value| value.is_finite()));
+    let scratch = TiledAttentionScratch::bytes(key_block, kv_dim, heads, head_dim);
+    let range_bytes = ranges.len() * std::mem::size_of::<(u32, u32)>();
+    let dense_mask = key_rows * std::mem::size_of::<f32>();
+    assert_eq!(scratch, 2624, "tile-bounded attention scratch");
+    assert_eq!(range_bytes, 4104, "one 8-byte range per kept block");
+    assert_eq!(scratch + range_bytes, 6728);
+    assert!(
+        (scratch + range_bytes) * 64 < dense_mask,
+        "sparse scratch must stay far below the dense row: {} vs {dense_mask}",
+        scratch + range_bytes
+    );
 }

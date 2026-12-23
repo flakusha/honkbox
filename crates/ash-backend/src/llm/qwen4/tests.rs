@@ -1368,3 +1368,170 @@ fn qwen4_gpu_decoder_ops_match_cpu_oracle() {
         approx(&actual, &expected, 1.0e-4);
     }
 }
+
+use super::qsa::{BLOCKED, MAX_SELECTED_GROUPS, QsaGeometry, QsaIndexerState, cell_ranges};
+use crate::llm::qwen35::Qwen35AttentionState;
+
+fn wide_geometry(max_tokens: usize) -> Qwen4Geometry {
+    Qwen4Geometry {
+        max_tokens,
+        ..geometry()
+    }
+}
+
+fn ranges_from(kept: &[bool]) -> Vec<(u32, u32)> {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    let mut index = 0;
+    while index < kept.len() {
+        if !kept[index] {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < kept.len() && kept[index] {
+            index += 1;
+        }
+        ranges.push((start as u32, index as u32));
+    }
+    ranges
+}
+
+#[test]
+fn qwen4_qsa_sparse_selection_matches_dense_mask() {
+    let geometry = geometry();
+    let weights = indexer_weights(&geometry);
+    let mut state = QsaIndexerState::new(&geometry).unwrap();
+    for token in 0..24u64 {
+        state
+            .push_key(&[token as f32 * 0.25, 1.0], token, &geometry, &weights)
+            .unwrap();
+        let query = [1.0, 0.5];
+        let dense = state.select(&query, token).unwrap();
+        let sparse = state.select_ranges(&query, token).unwrap();
+        assert_eq!(dense.groups, sparse.groups);
+        let mut kept = vec![false; token as usize + 1];
+        for &(start, stop) in &sparse.ranges {
+            assert!(start < stop, "empty range at token {token}");
+            for key in start as usize..stop as usize {
+                assert!(!kept[key], "range overlap at {key}");
+                kept[key] = true;
+            }
+        }
+        assert!(
+            sparse.ranges.windows(2).all(|pair| pair[0].1 < pair[1].0),
+            "ranges must stay merged at token {token}"
+        );
+        let dense_kept: Vec<bool> = dense.mask.iter().map(|&value| value == 0.0).collect();
+        assert_eq!(kept, dense_kept, "token {token}");
+    }
+}
+
+#[test]
+fn qwen4_qsa_sparse_attention_matches_dense_row() {
+    let geometry = wide_geometry(160);
+    let hybrid = geometry.hybrid_geometry();
+    let weights = attention_weights(&geometry);
+    let cancel = RequestCancel::new();
+    let cases: [(&str, fn(usize, usize) -> bool); 5] = [
+        ("single", |key, position| key == position),
+        ("full block", |key, position| key < 64 || key == position),
+        ("partial last block", |key, position| {
+            key < 100 || key == position
+        }),
+        ("sparse multi-block", |key, position| {
+            key % 7 == 0 || key == position
+        }),
+        ("short tail", |key, position| key + 3 > position),
+    ];
+    for (name, keep) in cases {
+        for key_block in [1, 7, 64] {
+            let mut dense = Qwen35AttentionState::new(&hybrid).unwrap();
+            let mut sparse = Qwen35AttentionState::new(&hybrid).unwrap();
+            dense.set_key_block(key_block).unwrap();
+            sparse.set_key_block(key_block).unwrap();
+            for token in 0..128usize {
+                let x = values(hybrid.hidden, token as u64 + 3);
+                let kept: Vec<bool> = (0..=token).map(|key| keep(key, token)).collect();
+                let dense_row: Vec<f32> = kept
+                    .iter()
+                    .map(|&ok| if ok { 0.0 } else { BLOCKED })
+                    .collect();
+                let ranges = ranges_from(&kept);
+                let expected = dense
+                    .append_masked(&x, &hybrid, &weights, Some(&dense_row), &cancel)
+                    .unwrap();
+                let actual = sparse
+                    .append_sparse_masked(&x, &hybrid, &weights, &ranges, &cancel)
+                    .unwrap();
+                for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "{name} block={key_block} token={token} index={index}: {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn qwen4_qsa_empty_or_malformed_sparse_selection_is_rejected() {
+    let geometry = wide_geometry(4);
+    let hybrid = geometry.hybrid_geometry();
+    let weights = attention_weights(&geometry);
+    let cancel = RequestCancel::new();
+    let x = values(hybrid.hidden, 1);
+    let mut dense = Qwen35AttentionState::new(&hybrid).unwrap();
+    let mut sparse = Qwen35AttentionState::new(&hybrid).unwrap();
+    assert!(
+        dense
+            .append_masked(&x, &hybrid, &weights, Some(&[f32::NEG_INFINITY]), &cancel)
+            .is_err()
+    );
+    assert!(
+        sparse
+            .append_sparse_masked(&x, &hybrid, &weights, &[], &cancel)
+            .is_err()
+    );
+    for bad in [vec![(1, 2)], vec![(0, 1), (0, 1)], vec![(0, 4)]] {
+        assert!(
+            sparse
+                .append_sparse_masked(&x, &hybrid, &weights, &bad, &cancel)
+                .is_err(),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(dense.len(), 0, "failed attention restores the checkpoint");
+    assert_eq!(sparse.len(), 0, "failed attention restores the checkpoint");
+}
+
+#[test]
+fn qwen4_qsa_sparse_selection_is_bounded_by_selection_not_context() {
+    let geometry = QsaGeometry {
+        group: 4,
+        top_k: 2048,
+        heads: 1,
+        head_dim: 2,
+    };
+    geometry.validate().unwrap();
+    let groups: Vec<usize> = (0..MAX_SELECTED_GROUPS).map(|pool| pool * 2).collect();
+    let position = 131_071usize;
+    let ranges = cell_ranges(&groups, position, &geometry).unwrap();
+    assert_eq!(ranges.len(), MAX_SELECTED_GROUPS + 1);
+    assert!(ranges.windows(2).all(|pair| pair[0].1 < pair[1].0));
+    assert_eq!(ranges.last().unwrap().1, position as u32 + 1);
+    let range_bytes = ranges.len() * std::mem::size_of::<(u32, u32)>();
+    assert_eq!(range_bytes, 4104);
+    let dense_bytes = (position + 1) * std::mem::size_of::<f32>();
+    assert!(
+        range_bytes * 100 < dense_bytes,
+        "{range_bytes} vs {dense_bytes}"
+    );
+    let far = cell_ranges(&groups, position * 16, &geometry).unwrap();
+    let far_bytes = far.len() * std::mem::size_of::<(u32, u32)>();
+    assert_eq!(
+        far_bytes, range_bytes,
+        "representation is context-independent"
+    );
+}
