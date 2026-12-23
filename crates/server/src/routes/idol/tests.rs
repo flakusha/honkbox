@@ -182,16 +182,41 @@ impl Drop for SlotsGuard {
 /// Widen the global ledger's GPU slots for the lease-bearing tests (the
 /// default single slot is contended by sibling suites in one binary). The
 /// returned guard keeps the shared test-ledger lock until the test ends
-/// (no sibling suite may configure or lease the process-wide ledger in
-/// between) and restores the default on drop, including panic unwind.
+/// (no sibling suite may configure the process-wide ledger in between)
+/// and restores the default on drop, including panic unwind.
+///
+/// `Ledger::configure` only rebuilds the device inventory while NO lease is
+/// live, so widening while a sibling suite (e.g. the ComfyUI app test) holds
+/// one silently keeps the single default slot and the next admission is
+/// refused busy. Wait for live leases to drain first, WITHOUT holding the
+/// lock, then configure. Lock order stays the documented one: no lease
+/// holder waits on `TEST_LEDGER_LOCK`, so waiting here cannot deadlock.
 fn widen_slots() -> SlotsGuard {
-    let lock = crate::admission::TEST_LEDGER_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut config = honkbox_residency::LedgerConfig::new();
-    config.capacities.gpu_slots = 8;
-    honkbox_residency::global().configure(config);
-    SlotsGuard(lock)
+    // ponytail: 10 ms poll instead of a cross-suite gate; a single shared gate
+    // in every leasing suite would remove the wait entirely.
+    let ledger = honkbox_residency::global();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let lock = crate::admission::TEST_LEDGER_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ledger.resource_snapshot().committed.gpu_slots == 0 {
+            let mut config = honkbox_residency::LedgerConfig::new();
+            config.capacities.gpu_slots = 8;
+            ledger.configure(config);
+            // A lease granted between the snapshot and `configure` would
+            // have skipped the rebuild; the re-check catches it and retries.
+            if ledger.resource_snapshot().committed.gpu_slots == 0 {
+                return SlotsGuard(lock);
+            }
+        }
+        drop(lock);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "widen_slots: a sibling suite's lease never drained"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Zero GPU slots: admission refuses oversized immediately instead of queueing.
