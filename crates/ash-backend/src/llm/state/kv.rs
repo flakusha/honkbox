@@ -158,8 +158,176 @@ pub fn decode_q8_0_into(bytes: &[u8], n: usize, out: &mut Vec<f32>) {
     }
 }
 
+/// Host-RAM KV spill tier: bounded, byte-preserving payload storage.
+#[allow(dead_code)] // opt-in tier; the sequence KV cache wires it in a later slice
+mod host_ram {
+    use std::collections::VecDeque;
+
+    /// Spill-tier counters plus the current resident gauge.
+    ///
+    /// Every field except `bytes_resident` is monotonic; `bytes_resident` is
+    /// the live gauge and `bytes_high_water` is its monotonic maximum.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct HostSpillStats {
+        /// Payloads accepted into host RAM, including replacements.
+        pub spills: u64,
+        /// Payloads returned to the caller.
+        pub fetches: u64,
+        /// Payloads dropped to respect the byte cap.
+        pub evictions: u64,
+        /// Cumulative payload bytes accepted.
+        pub bytes_spilled: usize,
+        /// Payload bytes currently held in host RAM.
+        pub bytes_resident: usize,
+        /// Largest `bytes_resident` ever observed.
+        pub bytes_high_water: usize,
+    }
+
+    /// Why a host-RAM KV spill operation was refused.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum HostSpillError {
+        /// The tier is disabled (`cap_bytes == 0`); nothing was stored.
+        Disabled,
+        /// One payload is larger than the whole cap; it was not stored.
+        BlockExceedsCap {
+            /// Payload size in bytes.
+            block_bytes: usize,
+            /// Configured cap in bytes.
+            cap_bytes: usize,
+        },
+        /// The requested block is not resident.
+        MissingBlock {
+            /// Token block identifier.
+            block: u64,
+        },
+    }
+
+    impl std::fmt::Display for HostSpillError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Disabled => write!(f, "host KV spill is disabled (byte cap 0)"),
+                Self::BlockExceedsCap {
+                    block_bytes,
+                    cap_bytes,
+                } => write!(
+                    f,
+                    "host KV spill block of {block_bytes} bytes exceeds cap {cap_bytes}"
+                ),
+                Self::MissingBlock { block } => {
+                    write!(f, "host KV spill block {block} is not resident")
+                }
+            }
+        }
+    }
+
+    impl std::error::Error for HostSpillError {}
+
+    /// One resident spill payload.
+    #[derive(Debug)]
+    struct Entry {
+        block: u64,
+        bytes: Vec<u8>,
+    }
+
+    /// Byte-preserving host-RAM spill tier for encoded KV payloads.
+    ///
+    /// Payloads are opaque bytes keyed by token block, so every KV storage
+    /// dtype (f32, f16, q8_0) round-trips exactly. Eviction is FIFO across
+    /// blocks and a fetched block leaves the tier. `cap_bytes == 0` disables
+    /// the tier without changing any counter.
+    #[derive(Debug)]
+    pub struct HostKvSpill {
+        cap_bytes: usize,
+        blocks: VecDeque<Entry>,
+        stats: HostSpillStats,
+    }
+
+    impl HostKvSpill {
+        /// Create a tier with a hard byte cap (`0` disables it).
+        #[must_use]
+        pub fn new(cap_bytes: usize) -> Self {
+            Self {
+                cap_bytes,
+                blocks: VecDeque::new(),
+                stats: HostSpillStats::default(),
+            }
+        }
+
+        /// Configured byte cap.
+        #[must_use]
+        pub const fn cap_bytes(&self) -> usize {
+            self.cap_bytes
+        }
+
+        /// Whether the tier stores anything (`cap_bytes > 0`).
+        #[must_use]
+        pub const fn is_enabled(&self) -> bool {
+            self.cap_bytes > 0
+        }
+
+        /// Counter snapshot.
+        #[must_use]
+        pub const fn stats(&self) -> HostSpillStats {
+            self.stats
+        }
+
+        /// Number of resident payloads.
+        #[must_use]
+        pub fn resident_blocks(&self) -> usize {
+            self.blocks.len()
+        }
+
+        /// Store `bytes` for token `block`, evicting oldest blocks to fit.
+        ///
+        /// Re-spilling a resident block replaces its payload in place.
+        pub fn spill(&mut self, block: u64, bytes: Vec<u8>) -> Result<(), HostSpillError> {
+            if !self.is_enabled() {
+                return Err(HostSpillError::Disabled);
+            }
+            if bytes.len() > self.cap_bytes {
+                return Err(HostSpillError::BlockExceedsCap {
+                    block_bytes: bytes.len(),
+                    cap_bytes: self.cap_bytes,
+                });
+            }
+            if let Some(position) = self.blocks.iter().position(|entry| entry.block == block) {
+                let old = self.blocks.remove(position).expect("position was found");
+                self.stats.bytes_resident -= old.bytes.len();
+            }
+            while self.stats.bytes_resident + bytes.len() > self.cap_bytes {
+                let evicted = self.blocks.pop_front().expect("cap admits one block");
+                self.stats.evictions += 1;
+                self.stats.bytes_resident -= evicted.bytes.len();
+            }
+            let len = bytes.len();
+            self.blocks.push_back(Entry { block, bytes });
+            self.stats.spills += 1;
+            self.stats.bytes_spilled += len;
+            self.stats.bytes_resident += len;
+            self.stats.bytes_high_water =
+                self.stats.bytes_high_water.max(self.stats.bytes_resident);
+            Ok(())
+        }
+
+        /// Remove and return the exact bytes stored for token `block`.
+        pub fn fetch(&mut self, block: u64) -> Result<Vec<u8>, HostSpillError> {
+            if !self.is_enabled() {
+                return Err(HostSpillError::Disabled);
+            }
+            let Some(position) = self.blocks.iter().position(|entry| entry.block == block) else {
+                return Err(HostSpillError::MissingBlock { block });
+            };
+            let entry = self.blocks.remove(position).expect("position was found");
+            self.stats.fetches += 1;
+            self.stats.bytes_resident -= entry.bytes.len();
+            Ok(entry.bytes)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::host_ram::{HostKvSpill, HostSpillError, HostSpillStats};
     use super::*;
 
     #[test]
@@ -315,5 +483,103 @@ mod tests {
                 "raw={raw} stored={stored} tolerance={tolerance}"
             );
         }
+    }
+
+    fn f32_payload(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    fn f16_payload(values: &[f32]) -> Vec<u8> {
+        encode_f16(values)
+            .iter()
+            .flat_map(|bits| bits.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn host_spill_round_trips_f32_and_f16_bytes_exactly() {
+        let values = [0.5_f32, -1.25, 3.0, -0.0, 1024.0];
+        let f32_bytes = f32_payload(&values);
+        let f16_bytes = f16_payload(&values);
+        assert_eq!(f16_bytes.len(), values.len() * 2);
+
+        let mut spill = HostKvSpill::new(4096);
+        spill.spill(1, f32_bytes.clone()).expect("f32 block fits");
+        spill.spill(2, f16_bytes.clone()).expect("f16 block fits");
+        assert_eq!(spill.fetch(1).expect("f32 resident"), f32_bytes);
+        assert_eq!(spill.fetch(2).expect("f16 resident"), f16_bytes);
+
+        let stats = spill.stats();
+        assert_eq!(stats.spills, 2);
+        assert_eq!(stats.fetches, 2);
+        assert_eq!(stats.evictions, 0);
+        assert_eq!(stats.bytes_resident, 0);
+        assert_eq!(stats.bytes_spilled, f32_bytes.len() + f16_bytes.len());
+        assert_eq!(stats.bytes_high_water, f32_bytes.len() + f16_bytes.len());
+    }
+
+    #[test]
+    fn host_spill_evicts_oldest_blocks_first() {
+        let mut spill = HostKvSpill::new(8);
+        spill.spill(10, vec![1; 4]).expect("fits");
+        spill.spill(11, vec![2; 4]).expect("fits");
+        spill.spill(12, vec![3; 4]).expect("evicts block 10");
+
+        assert_eq!(
+            spill.fetch(10),
+            Err(HostSpillError::MissingBlock { block: 10 })
+        );
+        assert_eq!(spill.fetch(11).expect("block 11"), vec![2; 4]);
+        assert_eq!(spill.fetch(12).expect("block 12"), vec![3; 4]);
+        assert_eq!(spill.stats().evictions, 1);
+    }
+
+    #[test]
+    fn host_spill_counters_track_resident_and_high_water() {
+        let mut spill = HostKvSpill::new(8);
+        spill.spill(1, vec![7; 4]).expect("fits");
+        spill.spill(2, vec![8; 4]).expect("fits");
+        assert_eq!(spill.stats().bytes_resident, 8);
+        assert_eq!(spill.stats().bytes_high_water, 8);
+
+        spill.fetch(1).expect("block 1");
+        assert_eq!(spill.stats().bytes_resident, 4);
+        spill.spill(3, vec![9; 4]).expect("fits after fetch");
+        assert_eq!(spill.stats().bytes_resident, 8);
+        assert_eq!(spill.stats().bytes_high_water, 8, "high water is monotonic");
+
+        // Replacing a resident block keeps the gauge flat.
+        spill.spill(3, vec![0; 4]).expect("replaces block 3");
+        let stats = spill.stats();
+        assert_eq!(stats.bytes_resident, 8);
+        assert_eq!(stats.spills, 4);
+        assert_eq!(stats.fetches, 1);
+        assert_eq!(stats.evictions, 0);
+        assert_eq!(stats.bytes_spilled, 16);
+    }
+
+    #[test]
+    fn host_spill_disabled_by_default_is_a_noop() {
+        let mut spill = HostKvSpill::new(0);
+        assert!(!spill.is_enabled());
+        assert_eq!(spill.spill(1, vec![1, 2, 3]), Err(HostSpillError::Disabled));
+        assert_eq!(spill.fetch(1), Err(HostSpillError::Disabled));
+        assert_eq!(spill.resident_blocks(), 0);
+        assert_eq!(spill.stats(), HostSpillStats::default());
+    }
+
+    #[test]
+    fn host_spill_refuses_a_single_block_over_cap() {
+        let mut spill = HostKvSpill::new(16);
+        assert_eq!(
+            spill.spill(1, vec![0; 17]),
+            Err(HostSpillError::BlockExceedsCap {
+                block_bytes: 17,
+                cap_bytes: 16,
+            })
+        );
+        assert_eq!(spill.stats(), HostSpillStats::default());
+        spill.spill(1, vec![0; 16]).expect("exact cap fits");
+        assert_eq!(spill.stats().bytes_high_water, 16);
     }
 }
