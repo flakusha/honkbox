@@ -503,13 +503,13 @@ async fn nsfw_flag_and_block_decisions_are_reported_on_both_routes() {
     assert_eq!(bundles.len(), 2, "one bundle per inline image route");
     for annotations in &bundles {
         let annotations = annotations.as_array().expect("annotation array");
-        assert_eq!(annotations.len(), 1, "{annotations:?}");
-        assert_eq!(annotations[0]["name"], json!("nsfw"));
-        assert_eq!(annotations[0]["value"]["score"], json!(0.95));
-        assert_eq!(
-            annotations[0]["value"]["model_version"],
-            json!("test-nsfw-v1")
-        );
+        let nsfw: Vec<_> = annotations
+            .iter()
+            .filter(|annotation| annotation["name"] == json!("nsfw"))
+            .collect();
+        assert_eq!(nsfw.len(), 1, "{annotations:?}");
+        assert_eq!(nsfw[0]["value"]["score"], json!(0.95));
+        assert_eq!(nsfw[0]["value"]["model_version"], json!("test-nsfw-v1"));
     }
     {
         let _facts = facts(true, "block", 0.8, Some(high));
@@ -550,10 +550,12 @@ async fn nsfw_off_disabled_and_misconfigured_are_honest() {
         let (status, body) = edits(&app, "off-policy prompt", None).await;
         assert_succeeded(status, &body);
     }
-    let no_bundles = bundle_annotations(&temp.0)
-        .iter()
-        .all(|annotations| annotations.as_array().is_some_and(Vec::is_empty));
-    assert!(no_bundles, "off/disabled must not fabricate a score");
+    let no_fabricated_score = bundle_annotations(&temp.0).iter().all(|annotations| {
+        annotations
+            .as_array()
+            .is_some_and(|annotations| annotations.iter().all(|a| a["name"] != json!("nsfw")))
+    });
+    assert!(no_fabricated_score, "off/disabled must not fabricate a score");
     {
         // Enabled policy with no binary is a named 501, never a zero score.
         let _facts = facts(true, "flag", 0.8, None);

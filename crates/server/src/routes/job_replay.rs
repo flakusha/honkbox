@@ -289,6 +289,13 @@ pub(crate) async fn post_job_replay(
                 return openai_error_response(StatusCode::BAD_REQUEST, message, Some(code));
             }
         };
+    // Replay renders through `generate_image_bytes_typed`, which applies the
+    // backend default tiling; record that same effective policy. The
+    // generation route always records it, so without this the replayed
+    // inputs hash can never match the source bundle's.
+    let vae_tiling = recipe
+        .vae_tiling
+        .unwrap_or_else(honkbox_sd_core::VaeTiling::vendor_default);
     if let Some(response) =
         reject_unhonored_conditioning(config.sd.backend_id(), false, false, false)
     {
@@ -435,10 +442,11 @@ pub(crate) async fn post_job_replay(
                 return with_job_id(openai_error_response(status, message, Some(code)), job.id());
             }
         };
-    let bundle_annotations = annotations
+    let mut bundle_annotations: Vec<_> = annotations
         .iter()
         .map(super::nsfw::bundle_annotation)
         .collect();
+    bundle_annotations.push(super::images_recipe::vae_tiling_annotation(vae_tiling));
     let bundle_inputs = crate::jobs::BundleInputs {
         model_slug: slug,
         prompt: merged.prompt,
