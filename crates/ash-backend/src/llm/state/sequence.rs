@@ -10,6 +10,9 @@ use honkbox_llm_worker::{LlmError, RequestCancel};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+/// Exact rewind spacing for recurrent layers: snapshots at every multiple of
+/// this interval are retained, and the most recent `RECURRENT_CHECKPOINT_INTERVAL`
+/// tokens are always retained per-token.
 const RECURRENT_CHECKPOINT_INTERVAL: usize = 32;
 
 /// Caller-produced state for one layer at one token.
@@ -270,13 +273,85 @@ pub(super) struct RecurrentState {
     // entries share them by refcount instead of deep-copying per token.
     convolution: Arc<Vec<f32>>,
     matrices: Arc<Vec<Vec<f32>>>,
-    // Append journal of post-token states (index 0 = initial state). Entries
-    // are COW-shared so sequence checkpoints clone without deep-copying data.
-    journal: Vec<RecurrentSnapshot>,
-    // Sparse checkpoint indices (every RECURRENT_CHECKPOINT_INTERVAL tokens,
-    // always including 0). Rewind restores the nearest checkpoint and replays
-    // the journal forward to the target.
-    checkpoint_indices: Vec<usize>,
+    // Exact checkpoints at token indices that are multiples of
+    // RECURRENT_CHECKPOINT_INTERVAL and have left the recent window:
+    // checkpoints[i] is the state after token RECURRENT_CHECKPOINT_INTERVAL*i.
+    checkpoints: Vec<RecurrentSnapshot>,
+    // Sliding window of exact per-token snapshots covering
+    // `window_base..=len`; every token in the window can be rewound to.
+    window: VecDeque<RecurrentSnapshot>,
+    window_base: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RecurrentRewind {
+    /// Offset into the recent per-token window.
+    Window(usize),
+    /// Index into the checkpoint list.
+    Checkpoint(usize),
+}
+
+impl RecurrentState {
+    /// Append one post-token state: payloads move into COW slots, the recent
+    /// window journals them by refcount, and a snapshot leaving the window is
+    /// kept only when it lands on a checkpoint.
+    fn append(
+        &mut self,
+        convolution: Vec<f32>,
+        matrices: Vec<Vec<f32>>,
+        op: &str,
+        layer: &str,
+    ) -> Result<(), LlmError> {
+        self.convolution = Arc::new(convolution);
+        self.matrices = Arc::new(matrices);
+        let snapshot = snapshot_from_current(self);
+        self.window
+            .try_reserve(1)
+            .map_err(|_| error(op, layer, "recurrent window", "allocation failed"))?;
+        self.window.push_back(snapshot);
+        if self.window.len() > RECURRENT_CHECKPOINT_INTERVAL {
+            let index = self.window_base;
+            let evicted = self.window.pop_front().expect("window exceeds interval");
+            self.window_base += 1;
+            if index.is_multiple_of(RECURRENT_CHECKPOINT_INTERVAL) {
+                self.checkpoints
+                    .try_reserve(1)
+                    .map_err(|_| error(op, layer, "recurrent checkpoint", "allocation failed"))?;
+                self.checkpoints.push(evicted);
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve an exact rewind target without mutating: the recent window is
+    /// always exact, older targets only at checkpoint multiples.
+    fn rewind_target(&self, target: usize) -> Option<RecurrentRewind> {
+        if target >= self.window_base {
+            Some(RecurrentRewind::Window(target - self.window_base))
+        } else if target.is_multiple_of(RECURRENT_CHECKPOINT_INTERVAL) {
+            let checkpoint = target / RECURRENT_CHECKPOINT_INTERVAL;
+            (checkpoint < self.checkpoints.len()).then_some(RecurrentRewind::Checkpoint(checkpoint))
+        } else {
+            None
+        }
+    }
+
+    fn apply_rewind(&mut self, target: usize, action: RecurrentRewind) {
+        match action {
+            RecurrentRewind::Window(index) => {
+                let snapshot = self.window[index].clone();
+                restore_recurrent(self, &snapshot);
+                self.window.truncate(index + 1);
+            }
+            RecurrentRewind::Checkpoint(index) => {
+                let snapshot = self.checkpoints[index].clone();
+                restore_recurrent(self, &snapshot);
+                self.checkpoints.truncate(index + 1);
+                self.window.clear();
+                self.window_base = target + 1;
+            }
+        }
+    }
 }
 
 /// One sequence's complete request-local state.
@@ -360,16 +435,16 @@ impl SequenceState {
                 LayerState::Stateless => {}
                 LayerState::Kv(kv) => kv.clear(),
                 LayerState::Recurrent(recurrent) => {
-                    // Drop journal sharing first so make_mut reuses the slots.
-                    recurrent.journal.clear();
+                    // Drop snapshot sharing first so make_mut reuses the slots.
+                    recurrent.checkpoints.clear();
+                    recurrent.window.clear();
+                    recurrent.window_base = 0;
                     Arc::make_mut(&mut recurrent.convolution).fill(0.0);
                     for matrix in Arc::make_mut(&mut recurrent.matrices).iter_mut() {
                         matrix.fill(0.0);
                     }
                     let snapshot = snapshot_from_current(recurrent);
-                    recurrent.journal.push(snapshot);
-                    recurrent.checkpoint_indices.clear();
-                    recurrent.checkpoint_indices.push(0);
+                    recurrent.window.push_back(snapshot);
                 }
             }
         }
@@ -567,22 +642,9 @@ impl SequenceState {
                         ..
                     },
                 ) => {
-                    // Move the caller payloads into COW slots; the journal
-                    // entry below shares them by refcount, never a deep copy.
-                    recurrent.convolution = Arc::new(convolution);
-                    recurrent.matrices = Arc::new(matrices);
-                    let snapshot = snapshot_from_current(recurrent);
-                    recurrent.journal.try_reserve(1).map_err(|_| {
-                        error(op, &plan.name, "recurrent journal", "allocation failed")
-                    })?;
-                    recurrent.journal.push(snapshot);
-                    let token = recurrent.journal.len() - 1;
-                    if token % RECURRENT_CHECKPOINT_INTERVAL == 0 {
-                        recurrent.checkpoint_indices.try_reserve(1).map_err(|_| {
-                            error(op, &plan.name, "recurrent checkpoint", "allocation failed")
-                        })?;
-                        recurrent.checkpoint_indices.push(token);
-                    }
+                    // Move the caller payloads into COW slots; the window and
+                    // checkpoints share them by refcount, never a deep copy.
+                    recurrent.append(convolution, matrices, op, &plan.name)?;
                 }
                 _ => {
                     return Err(error(
@@ -630,9 +692,11 @@ impl SequenceState {
 
     /// Restore exactly `target` committed tokens.
     ///
-    /// KV rewind is exact within each layer's retained context. Rewinding to an
-    /// already-evicted KV token is rejected by layer name rather than guessed;
-    /// recurrent state always replays an exact retained caller snapshot.
+    /// KV rewind is exact within each layer's retained context. Recurrent
+    /// rewind is exact for the most recent `RECURRENT_CHECKPOINT_INTERVAL`
+    /// tokens and for every checkpoint multiple; any other older target is
+    /// rejected by layer name rather than guessed. A rejected target leaves
+    /// the whole sequence unchanged.
     pub fn rewind(&mut self, target: usize) -> Result<(), LlmError> {
         if target > self.len() {
             return Err(error(
@@ -642,10 +706,13 @@ impl SequenceState {
                 &format!("{} exceeds committed {}", target, self.len()),
             ));
         }
-        for (layer_plan, state) in self.plan.layers().iter().zip(&mut self.layers) {
+        let committed = self.positions.len();
+        // Validate every layer before mutating: a rejected target must leave
+        // the whole sequence unchanged, not only the layers checked so far.
+        for (layer_plan, state) in self.plan.layers().iter().zip(&self.layers) {
             match (layer_plan, state) {
                 (LayerPlan::Kv(plan), LayerState::Kv(kv)) => {
-                    let oldest = self.positions.len() - kv.len();
+                    let oldest = committed - kv.len();
                     if target < oldest {
                         return Err(error(
                             "rewind",
@@ -654,25 +721,36 @@ impl SequenceState {
                             &format!("token {target} was evicted; oldest retained is {oldest}"),
                         ));
                     }
-                    let keep = target - oldest;
+                }
+                (LayerPlan::Recurrent(plan), LayerState::Recurrent(recurrent))
+                    if recurrent.rewind_target(target).is_none() =>
+                {
+                    return Err(error(
+                        "rewind",
+                        &plan.name,
+                        "target",
+                        &format!(
+                            "token {target} is not retained exactly; checkpoints are every \
+                             {RECURRENT_CHECKPOINT_INTERVAL} tokens and the last \
+                             {RECURRENT_CHECKPOINT_INTERVAL} tokens stay exact"
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        for (layer_plan, state) in self.plan.layers().iter().zip(&mut self.layers) {
+            match (layer_plan, state) {
+                (LayerPlan::Kv(_), LayerState::Kv(kv)) => {
+                    let keep = target - (committed - kv.len());
                     while kv.len() > keep {
                         kv.pop_back();
                     }
                 }
                 (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
-                    // ponytail: sparse checkpoint + short replay, no per-token
-                    // deep-copy snapshot growth.
-                    let checkpoint = nearest_checkpoint(&recurrent.checkpoint_indices, target);
-                    let start = recurrent.journal[checkpoint].clone();
-                    restore_recurrent(recurrent, &start);
-                    for index in (checkpoint + 1)..=target {
-                        let snap = recurrent.journal[index].clone();
-                        restore_recurrent(recurrent, &snap);
+                    if let Some(action) = recurrent.rewind_target(target) {
+                        recurrent.apply_rewind(target, action);
                     }
-                    recurrent.journal.truncate(target + 1);
-                    recurrent
-                        .checkpoint_indices
-                        .retain(|index| *index <= target);
                 }
                 _ => {}
             }
@@ -1178,33 +1256,26 @@ impl SequenceState {
                     }
                 },
                 (LayerPlan::Recurrent(_), LayerState::Recurrent(recurrent)) => {
-                    // Current slots are COW-shared with a journal entry, so
-                    // each journal payload is counted exactly once.
-                    recurrent_bytes = add_bytes(
-                        recurrent_bytes,
-                        allocated_bytes(
-                            recurrent.journal.capacity(),
-                            size_of::<RecurrentSnapshot>(),
-                            "bytes",
+                    // Snapshot payloads live exactly once across the window and
+                    // checkpoints; the current slots share the window tip.
+                    for (capacity, field) in [
+                        (recurrent.checkpoints.capacity(), "recurrent checkpoints"),
+                        (recurrent.window.capacity(), "recurrent window"),
+                    ] {
+                        recurrent_bytes = add_bytes(
+                            recurrent_bytes,
+                            allocated_bytes(
+                                capacity,
+                                size_of::<RecurrentSnapshot>(),
+                                "bytes",
+                                name,
+                                field,
+                            )?,
                             name,
-                            "recurrent journal",
-                        )?,
-                        name,
-                        "recurrent journal",
-                    )?;
-                    recurrent_bytes = add_bytes(
-                        recurrent_bytes,
-                        allocated_bytes(
-                            recurrent.checkpoint_indices.capacity(),
-                            size_of::<usize>(),
-                            "bytes",
-                            name,
-                            "recurrent checkpoints",
-                        )?,
-                        name,
-                        "recurrent checkpoints",
-                    )?;
-                    for snapshot in &recurrent.journal {
+                            field,
+                        )?;
+                    }
+                    for snapshot in recurrent.checkpoints.iter().chain(&recurrent.window) {
                         // ArcInner strong/weak counters: one header per Arc
                         // payload (convolution and outer matrix-slot buffer).
                         recurrent_bytes = add_bytes(
@@ -1465,15 +1536,6 @@ fn restore_recurrent(recurrent: &mut RecurrentState, snapshot: &RecurrentSnapsho
     // COW: rewind re-points the slots at the journal entry, no payload copy.
     recurrent.convolution = Arc::clone(&snapshot.convolution);
     recurrent.matrices = Arc::clone(&snapshot.matrices);
-}
-
-fn nearest_checkpoint(checkpoints: &[usize], target: usize) -> usize {
-    checkpoints
-        .iter()
-        .copied()
-        .rev()
-        .find(|index| *index <= target)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

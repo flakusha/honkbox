@@ -183,11 +183,14 @@ pub(crate) fn empty_layers(plan: &StatePlan) -> Result<Vec<LayerState>, LlmError
                     convolution: std::sync::Arc::clone(&convolution),
                     matrices: std::sync::Arc::clone(&matrices),
                 };
+                let mut window = VecDeque::new();
+                window.push_back(snapshot);
                 LayerState::Recurrent(RecurrentState {
                     convolution,
                     matrices,
-                    journal: vec![snapshot],
-                    checkpoint_indices: vec![0],
+                    checkpoints: Vec::new(),
+                    window,
+                    window_base: 0,
                 })
             }
         };

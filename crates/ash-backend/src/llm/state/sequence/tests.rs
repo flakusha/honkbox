@@ -170,8 +170,17 @@ fn randomized_append_rewind_replay_equivalent() {
                 history.extend(chunk);
             }
             2 => {
-                let target = usize::try_from(rand((history.len() + 1) as u64))
-                    .expect("history length fits usize");
+                // Exact rewind is retained for the recent window and for
+                // checkpoint multiples; older arbitrary targets are rejected.
+                let len = history.len();
+                let target = if rand(2) == 0 {
+                    len - usize::try_from(rand(len.min(RECURRENT_CHECKPOINT_INTERVAL) as u64))
+                        .expect("window offset fits usize")
+                } else {
+                    usize::try_from(rand((len / RECURRENT_CHECKPOINT_INTERVAL + 1) as u64))
+                        .expect("checkpoint index fits usize")
+                        * RECURRENT_CHECKPOINT_INTERVAL
+                };
                 state.rewind(target).expect("rewind");
                 history.truncate(target);
             }
@@ -245,15 +254,15 @@ fn clone_is_cow_and_growth_not_full_snapshot_per_token() {
     let cloned = state.clone();
     let (orig_conv, orig_mat) = match &state.layers[2] {
         LayerState::Recurrent(r) => (
-            r.journal.last().unwrap().convolution.clone(),
-            r.journal.last().unwrap().matrices.clone(),
+            r.window.back().unwrap().convolution.clone(),
+            r.window.back().unwrap().matrices.clone(),
         ),
         _ => panic!("recurrent"),
     };
     let (clone_conv, clone_mat) = match &cloned.layers[2] {
         LayerState::Recurrent(r) => (
-            r.journal.last().unwrap().convolution.clone(),
-            r.journal.last().unwrap().matrices.clone(),
+            r.window.back().unwrap().convolution.clone(),
+            r.window.back().unwrap().matrices.clone(),
         ),
         _ => panic!("recurrent"),
     };
@@ -261,14 +270,14 @@ fn clone_is_cow_and_growth_not_full_snapshot_per_token() {
     assert!(Arc::ptr_eq(&orig_mat, &clone_mat));
     assert!(Arc::strong_count(&orig_conv) >= 3);
 
-    let (journal_len, checkpoints) = match &state.layers[2] {
-        LayerState::Recurrent(r) => (r.journal.len(), r.checkpoint_indices.clone()),
+    // 40 tokens: the window keeps the last interval and one checkpoint
+    // (token 0) has already left it.
+    let (window_len, checkpoints) = match &state.layers[2] {
+        LayerState::Recurrent(r) => (r.window.len(), r.checkpoints.len()),
         _ => panic!("recurrent"),
     };
-    assert_eq!(journal_len, 41);
-    assert_eq!(checkpoints.first().copied(), Some(0));
-    assert!(checkpoints.contains(&32));
-    assert!(checkpoints.windows(2).all(|w| w[1] > w[0]));
+    assert_eq!(window_len, RECURRENT_CHECKPOINT_INTERVAL);
+    assert_eq!(checkpoints, 1);
 
     let bytes_40 = state.bytes_for(1).expect("bytes").recurrent_bytes;
     for i in 40..80u64 {
@@ -293,7 +302,7 @@ fn clone_is_cow_and_growth_not_full_snapshot_per_token() {
 }
 
 #[test]
-fn rewind_uses_sparse_checkpoint_restore() {
+fn rewind_restores_window_and_checkpoints() {
     let plan = mixed_plan();
     let cancel = RequestCancel::new();
     let mut state = SequenceState::new(plan.clone(), 0).expect("state");
@@ -317,6 +326,12 @@ fn rewind_uses_sparse_checkpoint_restore() {
     assert_eq!(state3.len(), 0);
     let rec = state3.recurrent_views("r").expect("rec");
     assert!(rec.convolution.iter().all(|v| *v == 0.0));
+
+    // Beyond the window and off a checkpoint: explicit rejection, no mutation.
+    let mut rejected = reference.copy();
+    let failure = rejected.rewind(1).expect_err("pruned target");
+    assert!(failure.to_string().contains("not retained"), "{failure}");
+    assert_state_eq(&rejected, &reference);
 }
 
 #[test]
@@ -333,18 +348,18 @@ fn recurrent_append_and_rewind_share_payloads_by_refcount() {
         panic!("recurrent");
     };
     // Append journaled the slot by refcount: current and tip are one payload.
-    assert!(Arc::ptr_eq(&rec.convolution, &rec.journal[3].convolution));
-    assert!(Arc::ptr_eq(&rec.matrices, &rec.journal[3].matrices));
-    let tip = Arc::clone(&rec.journal[3].convolution);
+    assert!(Arc::ptr_eq(&rec.convolution, &rec.window[3].convolution));
+    assert!(Arc::ptr_eq(&rec.matrices, &rec.window[3].matrices));
+    let tip = Arc::clone(&rec.window[3].convolution);
 
     state.rewind(1).expect("rewind");
     let LayerState::Recurrent(rec) = &state.layers[2] else {
         panic!("recurrent");
     };
     // Rewind re-points at the retained entry instead of copying values.
-    assert!(Arc::ptr_eq(&rec.convolution, &rec.journal[1].convolution));
+    assert!(Arc::ptr_eq(&rec.convolution, &rec.window[1].convolution));
     assert!(!Arc::ptr_eq(&rec.convolution, &tip));
-    assert_eq!(rec.journal.len(), 2);
+    assert_eq!(rec.window.len(), 2);
 }
 
 #[test]
@@ -585,4 +600,67 @@ fn q8_0_kv_round_trip_rewind_and_bytes() {
     let expected = fresh.attention_views("kv").expect("fresh views");
     assert_eq!(rewound.keys, expected.keys);
     assert_eq!(rewound.values, expected.values);
+}
+
+#[test]
+fn recurrent_retention_bounded_and_exact() {
+    let mut kv = kv_plan();
+    kv.context_capacity = 4096;
+    let plan = StatePlan::new(vec![
+        LayerPlan::Stateless { name: "s".into() },
+        LayerPlan::Kv(kv),
+        LayerPlan::Recurrent(recurrent_plan()),
+    ])
+    .expect("plan");
+    let cancel = RequestCancel::new();
+    let mut state = SequenceState::new(plan.clone(), 0).expect("state");
+    let mut history = Vec::new();
+    let mut per_token_payload = 0usize;
+    for step in 0..2048u64 {
+        let update = token_update(&plan, step, 1);
+        let LayerUpdate {
+            convolution,
+            matrices,
+            ..
+        } = &update.layers[2];
+        per_token_payload += convolution.len() * std::mem::size_of::<f32>()
+            + matrices
+                .iter()
+                .map(|matrix| matrix.len() * std::mem::size_of::<f32>())
+                .sum::<usize>();
+        state.decode(update.clone(), &cancel).expect("decode");
+        history.push(update);
+    }
+
+    let LayerState::Recurrent(recurrent) = &state.layers[2] else {
+        panic!("recurrent");
+    };
+    assert_eq!(recurrent.window.len(), RECURRENT_CHECKPOINT_INTERVAL);
+    let retained = recurrent.checkpoints.len() + recurrent.window.len();
+    let bytes = state.bytes_for(1).expect("bytes").recurrent_bytes;
+    // Before: the unbounded journal retained one full snapshot per token.
+    // After: one snapshot per checkpoint plus the recent window. A quarter of
+    // the per-token payload is already a generous bound for 2048 tokens.
+    let naive = u64::try_from(per_token_payload * history.len()).expect("fits u64");
+    assert!(
+        bytes * 4 < naive,
+        "bounded {bytes} vs per-token {naive} over {retained} snapshots"
+    );
+
+    // Every retained target is exact: window offsets and checkpoint multiples.
+    for target in [0usize, 32, 1024, 2016, 2017, 2047, 2048] {
+        let mut rewound = state.copy();
+        rewound.rewind(target).expect("retained target");
+        let reference = rebuild_reference(&plan, &history, target, 0);
+        assert_state_eq(&rewound, &reference);
+    }
+
+    // A pruned non-checkpoint target is an explicit error, not a guess, and
+    // leaves every layer (KV included) untouched.
+    let before = state.copy();
+    for target in [1usize, 33, 2015] {
+        let failure = state.rewind(target).expect_err("pruned target");
+        assert!(failure.to_string().contains("not retained"), "{failure}");
+        assert_state_eq(&state, &before);
+    }
 }

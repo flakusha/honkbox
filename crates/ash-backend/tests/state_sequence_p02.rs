@@ -175,8 +175,14 @@ fn randomized_append_rewind_replay_equivalent() {
                 history.extend(chunk);
             }
             2 => {
-                let target = usize::try_from(rand((history.len() + 1) as u64))
-                    .expect("history length fits usize");
+                // Exact recurrent rewind is retained for the recent window
+                // and for checkpoint multiples; older targets are rejected.
+                let len = history.len();
+                let target = if rand(2) == 0 {
+                    len - usize::try_from(rand(len.min(32) as u64)).expect("offset fits usize")
+                } else {
+                    usize::try_from(rand((len / 32 + 1) as u64)).expect("index fits usize") * 32
+                };
                 state.rewind(target).expect("rewind");
                 history.truncate(target);
             }
