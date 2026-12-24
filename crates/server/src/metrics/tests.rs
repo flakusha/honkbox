@@ -257,8 +257,8 @@ fn kind_labeled_families_render_bounded_grids() {
 /// `capacity` series instead of a fabricated zero.
 #[test]
 fn ledger_resource_gauges_report_committed_vs_capacity() {
-    let _guard = METRICS_GRID_LOCK.blocking_lock();
     use honkbox_residency::{Demand, Ledger, LedgerConfig, ResourceKind};
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     let mut config = LedgerConfig::new();
     config.capacities.vram_bytes = 10_000;
     config.capacities.cpu_threads = 8;
@@ -829,7 +829,7 @@ fn stream_route_labels_are_within_routes_vocabulary() {
 /// `record_request_count` bumps exactly the counter/status cell
 /// `record_request` bumps (one increment per call on the same cell) while
 /// leaving the duration histogram sample count untouched. Both grids are
-/// process-wide, so the test holds METRICS_GRID_LOCK for the whole
+/// process-wide, so the test holds `METRICS_GRID_LOCK` for the whole
 /// before/after window: sibling tests that record routed requests take
 /// the same lock (per request in the HTTP helpers), which makes the
 /// exact deltas below deterministic under parallel execution.

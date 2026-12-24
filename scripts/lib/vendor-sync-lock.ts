@@ -57,7 +57,7 @@ export function acquireVendorSyncLock(
       }
 
       if (Date.now() >= deadline) {
-        throw new Error(`vendor sync lock: timed out waiting for ${lockPath}`);
+        throw new Error(`vendor sync lock: timed out waiting for ${lockPath}`, { cause: error });
       }
 
       const wait = Math.min(50, Math.max(1, deadline - Date.now()));

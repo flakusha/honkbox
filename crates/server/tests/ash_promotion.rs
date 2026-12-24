@@ -15,6 +15,9 @@ mod backends;
 #[allow(dead_code)]
 #[path = "../src/catalog.rs"]
 mod catalog;
+#[allow(dead_code, unused_imports)] // harness uses errln via backends; outln re-export unused here
+#[path = "../src/cli_out.rs"]
+mod cli_out;
 #[allow(dead_code)]
 #[path = "../src/config.rs"]
 mod config;

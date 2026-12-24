@@ -461,9 +461,9 @@ static REQUEST_DURATION: LazyLock<Histogram> = LazyLock::new(|| Histogram {
 
 /// Test-only serializer for the process-wide metric grids: a test that
 /// mutates or reads the shared statics holds this for its whole window so
-/// a concurrent routed request (the middleware record_request) cannot
-/// land between a before/after pair of exposition() reads. Async tests
-/// lock with .lock().await, sync tests with .blocking_lock(); never
+/// a concurrent routed request (the middleware `record_request`) cannot
+/// land between a before/after pair of `exposition()` reads. Async tests
+/// lock with `.lock().await`, sync tests with `.blocking_lock()`; never
 /// hold it while awaiting a helper that takes it again.
 #[cfg(test)]
 pub(crate) static METRICS_GRID_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

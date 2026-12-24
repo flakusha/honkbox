@@ -186,7 +186,7 @@ impl Drop for SlotsGuard {
 /// and restores the default on drop, including panic unwind.
 ///
 /// `Ledger::configure` only rebuilds the device inventory while NO lease is
-/// live, so widening while a sibling suite (e.g. the ComfyUI app test) holds
+/// live, so widening while a sibling suite (e.g. the `ComfyUI` app test) holds
 /// one silently keeps the single default slot and the next admission is
 /// refused busy. Wait for live leases to drain first, WITHOUT holding the
 /// lock, then configure. Lock order stays the documented one: no lease

@@ -245,8 +245,8 @@ async fn modelscope_refusals_fail_closed() {
 /// error text.
 #[tokio::test]
 async fn modelscope_per_request_token_used_and_never_stored() {
-    let _token_guard = TOKEN_ENV_LOCK.lock().await;
     const SENTINEL: &str = "per-request-sentinel-secret";
+    let _token_guard = TOKEN_ENV_LOCK.lock().await;
     let root = temp_root("token");
     let fixture = serve();
     let manager = manager(&root, &fixture.base);
