@@ -6,7 +6,7 @@ Epic: none
 Owner: unassigned
 Acceptance: three reproducible release artifacts (linux-x86_64 Vulkan, windows-x86_64 CPU, macos-aarch64 CPU) build from a clean checkout on GitHub-hosted runners, are published on a signed tag with SHA256 sums, and each artifact's `/v1/capabilities` reports exactly the capabilities its compiled feature set contains.
 Verification: `bun run check && bun run test`; `bun run codegen:check`; per-OS `cargo build --release --locked -p honkbox-server --features <set>` in a clean checkout; `sha256sum -c <archive>.sha256` on each downloaded artifact; `honkbox --version` on the unpacked binary.
-Links: `.tmp/research/ReviewedReleaseBuild.md` (audit: feature graph, build-complexity inventory, size/time budget, risk list, runbook); `crates/server/Cargo.toml:120-194` (feature → capability mapping); `.github/workflows/ci.yml:359-395` (current build matrix)
+Links: `.tmp/research/ReviewedReleaseBuild.md` (audit: feature graph, build-complexity inventory, size/time budget, risk list, runbook); `crates/server/Cargo.toml:127-226` (feature → capability mapping); `.github/workflows/ci.yml:379-415` (current build matrix)
 Resources: no GPU; CI runners only; per-run cargo target dirs (not shared between OS lanes)
 
 ## Change
@@ -14,7 +14,7 @@ Resources: no GPU; CI runners only; per-run cargo target dirs (not shared betwee
 - Ship a per-OS release matrix instead of one feature set for every OS:
   - `linux-x86_64`: `--no-default-features --features vulkan,llm-vision,llm-moe-cache,barcode,ocr-ocrs` (Vulkan is additive — ggml's CPU backend and the sd-core CPU path stay compiled — so this artifact also serves CPU-only machines).
   - `windows-x86_64` and `macos-aarch64`: `--no-default-features --features llm-vision,llm-moe-cache,barcode,ocr-ocrs` (CPU-only; the CI runner has no `glslc` for a Vulkan build and the Vulkan runtime is not guaranteed on the user's machine).
-- Keep `audio-cpp` and `audio-vad` out of the v1 feature sets: the vendored audio.cpp tree fails CMake generate (`tests/` pruned by `vendor.manifest.toml:108` vs `CMakeLists.txt:1407/1409/3622`), and `ort` has no prebuilt ONNX Runtime matching the empty feature set on Windows/macOS (`ort-sys-2.0.0-rc.15/build/download/dist.tsv`). Both drops flip compile-time capability flags; nothing is silently degraded.
+- Keep `audio-cpp` and `audio-vad` out of the v1 feature sets: `audio-cpp` is a heavy CMake build with no measured time/disk budget on 14 GB runners (its earlier CMake configure failure is patched on master by `vendor_patches/1210-audio-cpp-cmake-guard-tests.patch`), and `ort` disables `download-binaries` (`crates/audio-worker/Cargo.toml:28`) with no `ORT_LIB_PATH` link source provisioned in the release workflow (`BUG-ort-no-nonlinux-distribution`). Both drops flip compile-time capability flags; nothing is silently degraded.
 - Add a release workflow: tag-triggered build of the three rows above, packaging (`.tar.gz` for linux/macos, `.zip` for windows), SHA256 sums, GitHub Release upload. Signed tags are created and pushed by the user, never by CI.
 - Raise the release build timeout: the matrix runs one lane per OS in parallel on separate runners (each runner has its own target dir), the build job prints `df -h` before the build, and the job timeout is 90 minutes.
 - Document the matrix + runbook in the repo docs and record the measured artifact sizes/build times back into `.tmp/research/ReviewedReleaseBuild.md`.
@@ -31,8 +31,13 @@ Resources: no GPU; CI runners only; per-run cargo target dirs (not shared betwee
 ## Notes
 
 - Audit evidence and the full risk list: `.tmp/research/ReviewedReleaseBuild.md`.
-- The three blocking defects found by the audit are *not* fixed by this ticket; they are
-  tracked as follow-ups and the v1 artifacts are built around them.
-- Finalization is postponed by maintainer decision until the release-artifact
-  solution is settled; the branch and worktree are preserved as-is, and the
-  resumption path is `giwt finalize feat/release-builds` once the blockers are resolved.
+- The workflow is CI-only and **unmeasured**: no release build has ever completed
+  on a GitHub-hosted runner. The 90-minute timeout, 14 GB runner disk budget,
+  artifact sizes, and macOS/Windows archive byte-reproducibility are estimates;
+  all acceptance boxes stay unchecked until real runner builds verify them.
+- One build-time network fetch remains in every shipped feature set: the
+  `Lindera.dev` IPADIC dictionary (`~12.9 MB`, embedded `~15.05 MB`, once per
+  clean target dir). `.tmp/research/ReviewedReleaseBuild.md` §2.1 has the details.
+- Finalization is tracked separately from shipping: posting a GitHub Release
+  still requires a real runner build of all three matrix rows, size/time
+  measurements, and artifact verification.

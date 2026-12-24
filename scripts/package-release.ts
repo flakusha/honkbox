@@ -5,8 +5,9 @@
 //     --version <0.1.0> --binary <path-to-binary> --out <dir>
 //
 // The package holds the binary, the AGPL license text (LICENSES/) and NOTICE
-// when present. ONNX Runtime is linked statically, so an onnxruntime.* file
-// next to the binary is deliberately left out. linux/macos ship a .tar.gz,
+// when present. The shipped feature sets do not include `ort`, so an
+// onnxruntime.* file next to the binary is deliberately left out. linux/macos
+// ship a .tar.gz,
 // windows a .zip. Exactly one JSON summary line goes to stdout; every note and
 // error goes to stderr.
 import { createHash } from "node:crypto";
@@ -139,7 +140,7 @@ function stageFiles(options: Options, root: string): Stage {
   const libDir = dirname(options.binary);
   if (readdirSync(libDir).some(isOnnxRuntimeLib)) {
     console.error(
-      "note: onnxruntime.* next to the binary is not packaged (ONNX Runtime is linked statically)",
+      "note: onnxruntime.* next to the binary is not packaged (shipped feature sets exclude ort)",
     );
   }
 
@@ -217,7 +218,8 @@ async function makeZip(stage: Stage, archive: string): Promise<void> {
     return;
   }
 
-  // Compress-Archive stamps the source mtimes: zips are not reproducible.
+  // Compress-Archive stamps the pinned source mtimes; zip byte-reproducibility
+  // (entry ordering + compression headers) is unmeasured on windows runners.
   const command = `Compress-Archive -Path '${psQuote(stage.dir)}' `
     + `-DestinationPath '${psQuote(archive)}' -Force`;
 
@@ -274,11 +276,13 @@ export async function main(argv: string[] = Bun.argv.slice(2)): Promise<void> {
     const stage = stageFiles(options, stageRoot);
     const format = archiveFormat(options.os);
     const archive = join(options.out, `${stage.name}.${format}`);
+    const epoch = process.env.SOURCE_DATE_EPOCH;
+    if (epoch !== undefined && epoch.length > 0) pinMtimes(stage, epoch);
 
     if (format === "zip") {
       await makeZip(stage, archive);
     } else {
-      await makeTarGz(stage, archive, process.env.SOURCE_DATE_EPOCH);
+      await makeTarGz(stage, archive, epoch);
     }
 
     const sha256 = await sha256File(archive);

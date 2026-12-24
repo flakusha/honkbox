@@ -9,6 +9,13 @@ only checks the tag's shape, its ancestry and the version.
 Source of truth: [`release.yml`](../../.github/workflows/release.yml) and
 [`package-release.ts`](../../scripts/package-release.ts).
 
+**Status: CI-only / unmeasured.** No release build has completed on a
+GitHub-hosted runner. The 90-minute build timeout, the 14 GB runner disk
+budget, artifact sizes, and byte-reproducibility of the macOS `.tar.gz` and
+Windows `.zip` are estimates, not verified results; the acceptance criteria in
+[`FEAT-release-builds.md`](../../.plan/tickets/FEAT-release-builds.md) remain
+open.
+
 ## Guard: what the workflow enforces
 
 The `guard` job runs first and fails the release if any of these does not hold:
@@ -38,8 +45,9 @@ git push origin vX.Y.Z
 # 3. watch the `Release` workflow in the Actions tab
 ```
 
-Pushing the tag triggers the workflow. When it finishes, the artifacts are on
-the GitHub Release for that tag.
+Pushing the tag triggers the workflow. When it succeeds, the artifacts are on
+the GitHub Release for that tag; treat this as a runbook for an untested build
+matrix until one real runner build completes.
 
 ## What is shipped
 
@@ -74,13 +82,15 @@ knobs (`llm-moe-cache`), barcode/QR decode (`barcode`) and Latin OCR
 (`ocr-ocrs`).
 
 Not included: the audio.cpp STT backend and the Silero VAD (`audio-cpp` /
-`audio-vad`). The repo's `release` feature set cannot be built today: the
-audio.cpp vendor prune removes the `tests` directory that audio.cpp's
-CMakeLists references, so CMake configure fails on every OS, and ONNX Runtime
-ships no macOS or Windows distribution for these targets. Both are tracked as
-plan tickets (`BUG-audiocpp-vendor-prune-cmake-configure`,
-`BUG-ort-no-nonlinux-distribution`). A server configured to use those backends
-fails loudly at startup instead of degrading silently.
+`audio-vad`), nor in-process llama.cpp Vulkan (`llm-vulkan`, opt-in and
+unstable in the full server binary per `crates/server/Cargo.toml:141-148`).
+`audio-cpp` is omitted to keep the build inside the unmeasured 90-minute /
+14 GB runner budget (its earlier CMake configure failure is now patched by
+`vendor_patches/1210-audio-cpp-cmake-guard-tests.patch`). `audio-vad` is
+omitted because `ort` disables `download-binaries` and this workflow
+provisions no `ORT_LIB_PATH` link source
+(`BUG-ort-no-nonlinux-distribution`). A server configured to use those
+backends fails loudly at startup instead of degrading silently.
 
 ## Verifying a downloaded artifact
 
@@ -114,9 +124,14 @@ before tagging.
 ## Cost and time
 
 The build compiles llama.cpp, whisper.cpp and stable-diffusion.cpp from source
-(plus the Rust workspace) on 4-core runners. Expect tens of minutes per OS, a
-multi-GB target dir, and runner disk exhaustion as the usual failure mode; the
-workflow prints `df -h` before the build for that reason.
+(plus the Rust workspace) on 4-core runners (3-core / 7 GB RAM on macOS). No
+release build has completed, so all figures are **estimates**: tens of minutes
+per OS against an unmeasured 90-minute timeout, an 8-13 GB target dir against
+14 GB of runner disk, and runner disk exhaustion as the usual failure mode;
+the workflow prints `df -h` before the build for that reason. One build-time
+network fetch remains in every shipped feature set: `lindera-ipadic` downloads
+~12.9 MB from `Lindera.dev` per clean target dir (see
+`.tmp/research/ReviewedReleaseBuild.md` §2.1).
 
 ## Troubleshooting
 
@@ -126,7 +141,7 @@ workflow prints `df -h` before the build for that reason.
 | Guard fails: "is a commit tag; releases require an ANNOTATED tag" | lightweight tag | recreate the tag with `git tag -s -a` |
 | Guard fails: "is not an ancestor of origin/<default branch>" | tagged commit not on the default branch | merge or push the commit to the default branch first |
 | Guard fails: "tag version != workspace version" | `Cargo.toml` version does not match the tag | bump `[workspace.package] version` and retag |
-| Build job times out | native build exceeded the 90-minute budget | rerun; if it persists, look at runner disk and CPU contention |
+| Build job times out | native build exceeded the unmeasured 90-minute budget | rerun; if it persists, look at runner disk and CPU contention, then measure one real runner build |
 | "no zip-capable tool found" | windows packaging found neither powershell, pwsh nor bsdtar | a runner image change; rerun, or install one of the three |
 | A native build fails | llama.cpp / whisper.cpp / sd.cpp compile error | read the failing step log; the target dir is not cached, so a rerun is a clean build |
 

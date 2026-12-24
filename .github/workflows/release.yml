@@ -10,8 +10,12 @@
 # the per-OS native-dep steps of `test-rs`), so a release binary is produced
 # exactly like CI produces it. Do not "improve" them here.
 #
-# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (1.99.0), so the
-# dtolnay action takes NO `toolchain:` input — same as CI.
+# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (1.99.0); the
+# dtolnay action tag pins the same channel as CI.
+#
+# STATUS: unmeasured — no release build has completed on GitHub-hosted runners.
+# The 90-minute timeout, 14 GB runner disk budget and archive reproducibility
+# on macOS/Windows are estimates, not verified build results.
 name: Release
 
 on:
@@ -130,14 +134,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The `release` feature set (= ocr-ocrs + audio-vad + audio-cpp) is
-          # deliberately NOT used: audio.cpp's vendor prune breaks its CMake
-          # configure on every OS (BUG-audiocpp-vendor-prune-cmake-configure)
-          # and ONNX Runtime has no macOS/Windows distribution
-          # (BUG-ort-no-nonlinux-distribution) — so the shipped builds carry
-          # no audio.cpp STT backend and no Silero VAD.
+          # The `release` feature set (= ocr-ocrs + audio-vad + audio-cpp +
+          # llm-vulkan) is deliberately NOT used: audio.cpp is a heavy CMake
+          # build against a 14 GB runner disk with no measured time budget, and
+          # `ort` has `download-binaries` off with no link source provisioned
+          # in this workflow (BUG-ort-no-nonlinux-distribution) — so the shipped
+          # builds carry no audio.cpp STT backend and no Silero VAD.
           # Linux ships the Vulkan build: the server's `vulkan` feature keeps
-          # the sd-core / llm-worker / audio-worker Vulkan paths.
+          # the sd-core and audio-worker (whisper) Vulkan paths; in-process
+          # llama.cpp Vulkan (`llm-vulkan`) remains opt-in and is not shipped
+          # (crates/server/Cargo.toml:141-148).
           - platform: ubuntu-latest
             os: linux
             arch: x86_64
@@ -173,7 +179,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
       # Cargo's download cache only. The target dir is NOT cached: a release
       # must be a clean build. Keyed by the lockfile, so a dependency bump
       # invalidates the cache.
