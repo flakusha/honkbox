@@ -12,6 +12,7 @@ import {
   firstSlugPerKind,
   gateRealModel,
   isWav,
+  ladderSteps,
   legTimeoutMs,
   ocrBuilt,
   parseBusyRejections,
@@ -21,14 +22,13 @@ import {
   REGISTRY_SCHEMA,
   type RegistryRow,
   resolveBinary,
+  resolveSttAudio,
+  sdPrompt,
   type SelectOptions,
   selectPerFamily,
   tinyPngBytes,
   tinyWavBytes,
   validateRow,
-  resolveSttAudio,
-  sdPrompt,
-  ladderSteps,
 } from "./dogfood-e2e";
 
 function validRow(overrides: Partial<RegistryRow> = {}): RegistryRow {

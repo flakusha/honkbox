@@ -344,7 +344,7 @@ fn zero_width_viewport_is_rejected() {
     let source = svg_source(0, 4);
     match svg::validate_svg(source.as_bytes(), &limits()) {
         Err(SvgError::Invalid { detail }) => {
-            assert!(detail.contains("zero dimension"), "{detail}")
+            assert!(detail.contains("zero dimension"), "{detail}");
         }
         other => panic!("expected Invalid, got {other:?}"),
     }
