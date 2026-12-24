@@ -811,6 +811,7 @@ try {
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }
+
 acquireVendorSyncLock(ROOT);
 
 // Entries are relative to vendor_patches/; an absolute path is used literally.

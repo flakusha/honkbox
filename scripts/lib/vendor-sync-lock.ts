@@ -53,6 +53,7 @@ export function acquireVendorSyncLock(
         } catch {
           // another process may have removed it; retry loop handles it
         }
+
         continue;
       }
 

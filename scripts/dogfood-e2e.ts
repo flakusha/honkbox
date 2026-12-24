@@ -996,11 +996,13 @@ export async function resolveSttAudio(
   if (!wavPath) {
     return undefined;
   }
+
   if (!(await Bun.file(wavPath).exists())) {
     throw new Error(
       `dogfood: HONKBOX_DOGFOOD_STT_WAV points at a missing file: ${wavPath}`,
     );
   }
+
   return new Uint8Array(await Bun.file(wavPath).arrayBuffer());
 }
 
