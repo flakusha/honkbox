@@ -15,7 +15,7 @@ Resources: per-test tmp dirs; fixture JSON; port 0; no shared state
 - Model-type routing: `<data>/Models/<category>/` where category is the registry scan root (reuse `comfy:`/`stt:`/`tts:`/`ocr:` roots).
 - Collision: same digest dedupes/refcounts; same slug with different digest returns `409 slug-conflict` naming both digests; never silent overwrite.
 - Dangling target (moved file/broken link) resolves as `410 gone` plus catalog `missing` flag; admission refuses with `404 model-missing`; no auto re-download.
-- Hash sidecars `<target>.sha256.json` carry `{sha256, bytes, mtime, generator}`; derived-weight fingerprint schema is [UNKNOWN].
+- Library sidecars `<target>.library.json` (renamed 2026-12-24 (wave47 F2): avoids the `<target>.sha256.json` admission-sidecar collision) carry `{sha256, bytes, mtime, generator}`; derived-weight fingerprint schema is [UNKNOWN].
 - Library root is read-only to consumers; writes only via the provisioning route.
 
 Neural-network weight/tokenizer license and inference-use applicability are the responsibility of the operator; honkbox records digest/source and never clears, grants, or assumes a license.
