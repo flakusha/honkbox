@@ -25,6 +25,11 @@ use sha2::{Digest, Sha256};
 
 const ASSET: &[u8] = b"fake-gguf-bytes-for-modelscope-fixture";
 
+/// Tests that install the process-global `MODELSCOPE_TOKEN` override
+/// share one map; serialize them so parallel execution cannot cross
+/// their values.
+static TOKEN_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     Sha256::digest(bytes)
@@ -150,6 +155,7 @@ async fn wait_done(manager: &downloads::DownloadManager, id: &str) {
 
 #[tokio::test]
 async fn modelscope_dry_run_and_enqueue_resolve_and_verify() {
+    let _token_guard = TOKEN_ENV_LOCK.lock().await;
     let root = temp_root("happy");
     let fixture = serve();
     let manager = manager(&root, &fixture.base);
@@ -239,6 +245,7 @@ async fn modelscope_refusals_fail_closed() {
 /// error text.
 #[tokio::test]
 async fn modelscope_per_request_token_used_and_never_stored() {
+    let _token_guard = TOKEN_ENV_LOCK.lock().await;
     const SENTINEL: &str = "per-request-sentinel-secret";
     let root = temp_root("token");
     let fixture = serve();
