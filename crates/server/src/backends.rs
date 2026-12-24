@@ -4,6 +4,7 @@
 //! one place. Worker crates keep their own DTOs (no `api-types` reuse), so
 //! this module converts at the boundary in both directions.
 
+use crate::cli_out::errln;
 use std::sync::Arc;
 
 #[cfg(feature = "ocr-ocrs")]
@@ -208,7 +209,7 @@ pub fn make_llm(
         LlmBackend::Stub => Arc::new(StubLlm::default()),
         LlmBackend::LlamaCpp => {
             let slug = model.unwrap_or_else(|| {
-                eprintln!("error: --llm-model <slug> is required with --llm-backend llama-cpp");
+                errln!("error: --llm-model <slug> is required with --llm-backend llama-cpp");
                 std::process::exit(1);
             });
             let path = resolve(slug);
@@ -235,9 +236,7 @@ pub fn make_llm(
         }
         LlmBackend::Attached => {
             let url = attach_url.unwrap_or_else(|| {
-                eprintln!(
-                    "error: [tools] llama_server_url is required with --llm-backend attached"
-                );
+                errln!("error: [tools] llama_server_url is required with --llm-backend attached");
                 std::process::exit(1);
             });
             Arc::new(crate::or_exit(crate::llm_attached::AttachedLlm::new(
@@ -246,7 +245,7 @@ pub fn make_llm(
         }
         LlmBackend::LlamaServer => {
             let manager = crate::routes::manager().unwrap_or_else(|| {
-                eprintln!("error: --llm-backend llama-server requires the serve() managed-apps manager, which is not installed in this context");
+                errln!("error: --llm-backend llama-server requires the serve() managed-apps manager, which is not installed in this context");
                 std::process::exit(1);
             });
             Arc::new(crate::llm_attached::ManagedLlm::new(manager, model))
@@ -255,7 +254,7 @@ pub fn make_llm(
             #[cfg(not(feature = "ash-llm"))]
             {
                 let _ = (model, resolve);
-                eprintln!(
+                errln!(
                     "error: --llm-backend ash requires the `ash-llm` cargo feature, \
                      which is not compiled into this build; rebuild with \
                      `cargo build --locked -p honkbox-server --features ash-llm`"
@@ -265,7 +264,7 @@ pub fn make_llm(
             #[cfg(feature = "ash-llm")]
             {
                 let slug = model.unwrap_or_else(|| {
-                    eprintln!("error: --llm-model <slug> is required with --llm-backend ash");
+                    errln!("error: --llm-model <slug> is required with --llm-backend ash");
                     std::process::exit(1);
                 });
                 let path = resolve(slug);
@@ -365,7 +364,7 @@ pub fn make_sd(
     let decision = match crate::sd_routing::route(mode, family, admission) {
         Ok(decision) => decision,
         Err(error) => {
-            eprintln!("error: {error} (code {})", error.code());
+            errln!("error: {error} (code {})", error.code());
             std::process::exit(1);
         }
     };
@@ -378,7 +377,7 @@ pub fn make_sd(
     match decision.backend {
         crate::sd_routing::RoutedBackend::SdCpp => {
             let slug = model.unwrap_or_else(|| {
-                eprintln!("error: --sd-model <slug> is required with the sd.cpp image backend");
+                errln!("error: --sd-model <slug> is required with the sd.cpp image backend");
                 std::process::exit(1);
             });
             let path = resolve(slug);
@@ -388,7 +387,7 @@ pub fn make_sd(
             #[cfg(feature = "ash-sd")]
             {
                 let slug = model.unwrap_or_else(|| {
-                    eprintln!("error: --sd-model <slug> is required with --sd-backend ash-sd");
+                    errln!("error: --sd-model <slug> is required with --sd-backend ash-sd");
                     std::process::exit(1);
                 });
                 let path = resolve(slug);
@@ -406,12 +405,12 @@ pub fn make_sd(
                 // The route only selects Ash when `admission.ash` (the same
                 // feature fact), so this arm is unreachable; refuse loudly
                 // rather than fabricate a pipeline if that ever drifts.
-                eprintln!("error: ash-sd routing was selected but the backend is not compiled");
+                errln!("error: ash-sd routing was selected but the backend is not compiled");
                 std::process::exit(1);
             }
         }
         crate::sd_routing::RoutedBackend::ComfyUi => {
-            eprintln!(
+            errln!(
                 "error: explicit ComfyUI routing needs an operator-pinned typed workflow; none is wired in this process"
             );
             std::process::exit(1);
@@ -433,7 +432,7 @@ pub fn make_stt(
         SttBackend::Stub => Arc::new(StubStt),
         SttBackend::Whisper => {
             let slug = model.unwrap_or_else(|| {
-                eprintln!("error: --stt-model <slug> is required with --stt-backend whisper");
+                errln!("error: --stt-model <slug> is required with --stt-backend whisper");
                 std::process::exit(1);
             });
             let path = resolve(slug);
@@ -450,7 +449,7 @@ pub fn make_stt(
                 } else {
                     honkbox_audio_worker::AUDIOCPP_STT_FAMILIES.join(", ")
                 };
-                eprintln!(
+                errln!(
                     "error: --stt-backend audio-cpp requires the `audio-cpp` cargo feature, \
                      which is not compiled into this build (family `{family}` requested; \
                      compiled families: {compiled} — enable `audio-cpp` + \
@@ -463,7 +462,7 @@ pub fn make_stt(
             #[cfg(feature = "audio-cpp")]
             {
                 let slug = model.unwrap_or_else(|| {
-                    eprintln!("error: --stt-model <slug> is required with --stt-backend audio-cpp");
+                    errln!("error: --stt-model <slug> is required with --stt-backend audio-cpp");
                     std::process::exit(1);
                 });
                 let path = resolve(slug);
@@ -488,7 +487,7 @@ pub fn make_tts(
         TtsBackend::Stub => Arc::new(StubTts),
         TtsBackend::Kokoro => {
             let slug = model.unwrap_or_else(|| {
-                eprintln!("error: --tts-model <slug> is required with --tts-backend kokoro");
+                errln!("error: --tts-model <slug> is required with --tts-backend kokoro");
                 std::process::exit(1);
             });
             let path = resolve(slug);
@@ -498,7 +497,7 @@ pub fn make_tts(
             #[cfg(not(feature = "audio-cpp"))]
             {
                 let _ = (model, resolve);
-                eprintln!(
+                errln!(
                     "error: --tts-backend audio-cpp requires the `audio-cpp` cargo feature, \
                      which is not compiled into this build (family `{family}` requested); \
                      rebuild with `cargo build -p honkbox-server --features audio-cpp` \
@@ -509,7 +508,7 @@ pub fn make_tts(
             #[cfg(feature = "audio-cpp")]
             {
                 let slug = model.unwrap_or_else(|| {
-                    eprintln!("error: --tts-model <slug> is required with --tts-backend audio-cpp");
+                    errln!("error: --tts-model <slug> is required with --tts-backend audio-cpp");
                     std::process::exit(1);
                 });
                 let path = resolve(slug);

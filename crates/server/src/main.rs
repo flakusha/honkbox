@@ -7,6 +7,8 @@ mod artifacts;
 mod backends;
 mod camera_path;
 mod catalog;
+mod cli_out;
+use crate::cli_out::{errln, outln};
 mod config;
 mod container;
 mod downloads;
@@ -721,7 +723,7 @@ async fn main() {
             );
             let jobs_root = data_dir.as_deref().map(|base| base.join("jobs"));
             jobs::gc_jobs(jobs_root.as_deref(), gc_ttl, gc_max_bytes);
-            println!("gc done");
+            outln!("gc done");
         }
         Command::Models { action } => match action {
             ModelsAction::Show { slug, json, width } => {
@@ -772,7 +774,7 @@ fn env_command(
             for path in env_files {
                 let state = if path.exists() { "exists" } else { "missing" };
                 let wins = if winner == Some(path) { " (wins)" } else { "" };
-                println!("{}{wins}\t{state}", path.display());
+                outln!("{}{wins}\t{state}", path.display());
             }
         }
         EnvAction::Init => {
@@ -786,9 +788,9 @@ fn env_command(
             );
             let created = or_exit(config::init_env_file(&path));
             if created {
-                println!("created {}", path.display());
+                outln!("created {}", path.display());
             } else {
-                println!("exists {}", path.display());
+                outln!("exists {}", path.display());
             }
         }
     }
@@ -808,7 +810,7 @@ fn resume_job_journal(data_dir: &std::path::Path, job_id: &str, plan_sha256: &st
             Err(format!("journal stage {stage} output hash mismatch"))
         }
     }));
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(&plan).expect("serialize resume plan")
     );
@@ -827,7 +829,7 @@ fn codegen() {
         "salvo": salvo,
         "routes": salvo_version::served_paths(),
     });
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(&envelope).expect("serialize codegen envelope")
     );
@@ -1050,19 +1052,19 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         matches!(choice.backend, backends::LlmBackend::LlamaServer) || managed_preferred;
     if choice.explicit && matches!(choice.backend, backends::LlmBackend::LlamaServer) {
         if attach_url.is_some() {
-            eprintln!(
+            errln!(
                 "error: --llm-backend llama-server (managed [apps.llama_server]) conflicts with [tools] llama_server_url (BYO attached): set one ownership mode"
             );
             std::process::exit(1);
         }
         if !managed_apps_enabled {
-            eprintln!(
+            errln!(
                 "error: --llm-backend llama-server requires [apps.llama_server] enabled = true (managed ownership); for a BYO server use [tools] llama_server_url with --llm-backend attached: set one ownership mode"
             );
             std::process::exit(1);
         }
         if loaded.apps.llama_server.host == "unix" {
-            eprintln!(
+            errln!(
                 "error: managed chat requires a TCP loopback host; [apps.llama_server] host = \"unix\" is usable only for standalone managed apps, not --llm-backend llama-server"
             );
             std::process::exit(1);
@@ -1072,7 +1074,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         && attach_url.is_none()
         && managed_apps_enabled
     {
-        eprintln!(
+        errln!(
             "error: --llm-backend attached requires [tools] llama_server_url, but only managed [apps.llama_server] enabled = true is configured: set one ownership mode (use --llm-backend llama-server for managed)"
         );
         std::process::exit(1);
@@ -1114,7 +1116,7 @@ async fn serve(args: ServeArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         match started {
             Ok(()) => {}
             Err(detail) if choice.explicit => {
-                eprintln!(
+                errln!(
                     "error: managed llama-server auto_start did not become Ready within {managed_health_timeout}s (port {managed_port_desc}): {detail}"
                 );
                 std::process::exit(1);
@@ -1530,7 +1532,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     #[cfg(feature = "vulkan")]
     if matches!(backend, SdBackend::SdCpp) && std::env::var_os("GGML_VK_VISIBLE_DEVICES").is_none()
     {
-        eprintln!(
+        errln!(
             "hint: GGML_VK_VISIBLE_DEVICES unset — sd.cpp uses Vulkan device 0 (on multi-GPU boxes this may be the iGPU: slow, and 1024² aborts with context-lost; export the dGPU index, e.g. 1)"
         );
     }
@@ -1589,7 +1591,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
     let format = honkbox_sd_core::OutputFormat::from(format);
     let bytes = or_exit(honkbox_sd_core::encode_image(img, format));
     let base = data_dir.unwrap_or_else(|| {
-        eprintln!(
+        errln!(
             "error: cannot resolve data directory (set --data-dir, $HONKBOX_DATA_DIR, or $HOME/$XDG_STATE_HOME)"
         );
         std::process::exit(1);
@@ -1633,7 +1635,7 @@ fn generate(args: GenerateArgs, config: Option<PathBuf>, data_dir_flag: Option<P
         &bytes,
         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     ));
-    println!("{}", dir.display());
+    outln!("{}", dir.display());
 }
 
 /// Registry scan for file backends (stubs never reach here: no model/GPU).
@@ -1721,7 +1723,7 @@ fn chat(args: ChatArgs, config: Option<PathBuf>, data_dir_flag: Option<PathBuf>)
         temperature,
         ..Default::default()
     }));
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(&honkbox_api_types::ChatResponse {
             backend_id: reply.backend_id,
@@ -1827,7 +1829,7 @@ fn logits(args: LogitsArgs, config: Option<PathBuf>, data_dir_flag: Option<PathB
         std::fs::write(&out, format!("{rendered}\n"))
             .map_err(|err| format!("write {}: {err}", out.display())),
     );
-    println!(
+    outln!(
         "logits dump written to {} ({} steps)",
         out.display(),
         steps.len()
@@ -1902,7 +1904,7 @@ fn transcribe(args: TranscribeArgs, config: Option<PathBuf>, data_dir_flag: Opti
             std::fs::write(&path, &json).map_err(|err| format!("write {}: {err}", path.display())),
         );
     }
-    println!("{json}");
+    outln!("{json}");
 }
 
 /// `synthesize`: run the TTS pipeline, write WAV to `--out`, print a JSON summary.
@@ -1951,7 +1953,7 @@ fn synthesize(args: SynthesizeArgs, config: Option<PathBuf>, data_dir_flag: Opti
             .map_err(|err| err.to_string()),
     );
     or_exit(std::fs::write(&out, &wav).map_err(|err| format!("write {}: {err}", out.display())));
-    println!(
+    outln!(
         "{}",
         serde_json::json!({
             "backend_id": pipe.backend_id(),

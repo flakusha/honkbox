@@ -3,24 +3,9 @@
 #[allow(clippy::wildcard_imports)] // split-out module shares the parent imports
 use super::*;
 
-/// Print one line to stdout, ignoring a closed pipe (`honkbox ... | head`)
-/// instead of panicking like [`println!`]. The `BrokenPipe` is swallowed by
-/// [`write_line`]; any other IO error is dropped here because this is CLI
-/// product output with no recovery path left for the caller.
-macro_rules! outln {
-    ($($arg:tt)*) => {{
-        let _ = write_line(&mut std::io::stdout().lock(), format_args!($($arg)*));
-    }};
-}
-
-/// Write one formatted line to `out`: a `BrokenPipe` (the reader of a pipe
-/// such as `| head` is gone) is ignored, every other IO error is returned.
-fn write_line(out: &mut impl std::io::Write, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
-    match writeln!(out, "{args}") {
-        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        other => other,
-    }
-}
+// `outln!`/`errln!` moved to the shared EPIPE-safe CLI output module
+// (`crate::cli_out`) for the repo-wide sweep.
+use crate::cli_out::{errln, outln};
 
 /// `models show`: load config (loud exit-1 on error), scan, print table/`--json`.
 /// The `--json` branch is the `GET /v1/models` catalog, byte-identical;
@@ -36,7 +21,7 @@ pub(crate) fn models_show(
     let loaded = or_exit(config::load(config, data_dir));
     // No subscriber here (stdout is the product); warnings go to stderr.
     for warning in &loaded.warnings {
-        eprintln!("warn: {warning}");
+        errln!("warn: {warning}");
     }
     let cfg = loaded.models;
     let roots = honkbox_registry::ModelRoots {
@@ -78,7 +63,7 @@ pub(crate) fn models_show(
         let width = crate::models_table::probe_width(width);
         if let Some(slug) = slug {
             let entry = entry_by_slug(&entries, slug).unwrap_or_else(|| {
-                eprintln!("error: unknown model {slug:?}; see `honkbox models show`");
+                errln!("error: unknown model {slug:?}; see `honkbox models show`");
                 std::process::exit(1);
             });
             outln!(
@@ -380,7 +365,7 @@ pub(crate) fn models_inspect_ash(
 ) {
     let loaded = or_exit(config::load(config, data_dir));
     for warning in &loaded.warnings {
-        eprintln!("warn: {warning}");
+        errln!("warn: {warning}");
     }
     let cfg = loaded.models;
     let found = honkbox_registry::scan_roots(&honkbox_registry::ModelRoots {
@@ -437,7 +422,7 @@ pub(crate) fn models_inspect_ash(
     }
     // An unrecognised family is rejected by name before any SD 1.5 audit.
     if family == honkbox_ash_backend::checkpoint_family::CheckpointFamily::Unknown {
-        eprintln!(
+        errln!(
             "error: {}",
             honkbox_ash_backend::readiness::unsupported_family(family)
         );
@@ -536,7 +521,7 @@ pub(crate) fn resolve_model(found: &[honkbox_registry::FoundModel], slug: &str) 
     if let Some(m) = found.iter().find(|m| m.slug == slug) {
         m.path.clone()
     } else {
-        eprintln!("error: unknown model {slug:?}; see `honkbox models show`");
+        errln!("error: unknown model {slug:?}; see `honkbox models show`");
         std::process::exit(1);
     }
 }
@@ -544,7 +529,7 @@ pub(crate) fn resolve_model(found: &[honkbox_registry::FoundModel], slug: &str) 
 /// Unwrap a fallible CLI step; `Err` is a loud exit-1 naming the cause.
 pub(crate) fn or_exit<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|e| {
-        eprintln!("error: {e}");
+        errln!("error: {e}");
         std::process::exit(1);
     })
 }
@@ -614,42 +599,5 @@ mod tests {
             detail.siblings
         );
         assert!(detail.components.is_none());
-    }
-
-    #[test]
-    fn write_line_ignores_broken_pipe() {
-        struct ClosedPipe;
-        impl std::io::Write for ClosedPipe {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::ErrorKind::BrokenPipe.into())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        assert!(write_line(&mut ClosedPipe, format_args!("line")).is_ok());
-    }
-
-    #[test]
-    fn write_line_propagates_other_errors() {
-        struct FullDisk;
-        impl std::io::Write for FullDisk {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("disk full"))
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let err = write_line(&mut FullDisk, format_args!("line")).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::Other);
-        assert_eq!(err.to_string(), "disk full");
-    }
-
-    #[test]
-    fn write_line_writes_a_line() {
-        let mut buf = Vec::new();
-        write_line(&mut buf, format_args!("a={}", 1)).unwrap();
-        assert_eq!(buf, b"a=1\n");
     }
 }
