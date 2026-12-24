@@ -64,6 +64,13 @@
       "opt_in": false,
       "revision": null
     },
+    "muse-glimmer-30b-q4": {
+      "role": "30B reasoning chat",
+      "tier": "alternative",
+      "reduced_refusal": false,
+      "opt_in": false,
+      "revision": null
+    },
     "sd15-emaonly-fp16": {
       "role": "Fastest diffusion baseline",
       "tier": "default",
