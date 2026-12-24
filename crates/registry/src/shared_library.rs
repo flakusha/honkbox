@@ -50,7 +50,15 @@ pub fn method_for_platform() -> LibraryMethod {
     }
 }
 
-/// Hash sidecar written next to a library target (`<target>.sha256.json`).
+/// Suffix of the shared-library provisioning sidecar of a target.
+///
+/// Deliberately distinct from [`crate::artifact_meta::ARTIFACT_META_SUFFIX`]
+/// (`.sha256.json`): the two files record different schemas about the same
+/// target and must never collide or overwrite each other.
+pub const LIBRARY_SIDECAR_SUFFIX: &str = ".library.json";
+
+/// Provisioning sidecar written next to a library target
+/// (`<target>.library.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibrarySidecar {
     /// Content digest of the target.
@@ -570,7 +578,7 @@ fn category_dir(root: RootKind) -> &'static str {
 
 fn sidecar_path_for(destination: &Path) -> PathBuf {
     let mut name = destination.as_os_str().to_os_string();
-    name.push(".sha256.json");
+    name.push(LIBRARY_SIDECAR_SUFFIX);
     PathBuf::from(name)
 }
 
@@ -1001,6 +1009,13 @@ mod tests {
         honkbox_residency::scratch_dir(&format!("shared-library-{tag}")).expect("scratch dir")
     }
 
+    /// Admission-sidecar name for `target`, built from the public suffix.
+    fn artifact_sidecar_path(target: &Path) -> PathBuf {
+        let mut name = target.as_os_str().to_os_string();
+        name.push(crate::artifact_meta::ARTIFACT_META_SUFFIX);
+        PathBuf::from(name)
+    }
+
     fn sidecar() -> LibrarySidecar {
         LibrarySidecar {
             sha256: "digest-a".to_owned(),
@@ -1152,5 +1167,87 @@ mod tests {
         }
         assert!(library_path(data, RootKind::Comfy, "../outside").is_err());
         assert!(library_path(data, RootKind::Comfy, "comfy:").is_err());
+    }
+
+    /// An exported library target carries its provisioning sidecar under the
+    /// distinct `.library.json` name; admitting the same target as a loose
+    /// artifact writes the `.sha256.json` sidecar beside it. Both files
+    /// coexist and both digests stay readable.
+    #[test]
+    fn library_and_admission_sidecars_coexist() {
+        let base = scratch("coexist");
+        let source = base.join("payload.dat");
+        std::fs::write(&source, b"payload bytes").unwrap();
+        let destination = base.join("data").join("Models/llm/payload.dat");
+        let plan = LibraryPlan::plan_export(
+            &base.join("data"),
+            RootKind::Llm,
+            "llm:payload.dat",
+            &source,
+            LibraryMethod::VerifiedCopy,
+        )
+        .unwrap();
+        let digest = plan.source_digest.clone().unwrap();
+        assert_ne!(
+            plan.sidecar_path.as_deref().unwrap(),
+            artifact_sidecar_path(&destination).as_path()
+        );
+        let executed = plan.execute().unwrap();
+        assert!(executed.wrote);
+        let library_sidecar = executed.sidecar_path.clone().unwrap();
+        assert!(library_sidecar.ends_with("payload.dat.library.json"));
+
+        let admitted = crate::artifact_meta::admit(&destination).unwrap();
+        assert_eq!(admitted.sha256, digest);
+        assert_eq!(
+            admitted.state,
+            crate::artifact_meta::ChecksumState::Verified
+        );
+        assert!(
+            library_sidecar.is_file(),
+            "library sidecar survives admission"
+        );
+        assert!(
+            artifact_sidecar_path(&destination).is_file(),
+            "admission sidecar exists beside it"
+        );
+        assert_eq!(
+            crate::artifact_meta::checksum_state(&destination),
+            crate::artifact_meta::ChecksumState::Verified
+        );
+        // A `local` admission record is never reused as publisher provenance.
+        assert_eq!(crate::artifact_meta::sidecar_sha256(&destination), None);
+        let parsed =
+            LibrarySidecar::from_json(&std::fs::read_to_string(&library_sidecar).unwrap()).unwrap();
+        assert_eq!(parsed.sha256, digest);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The admission reader stays fail-closed: a library-only sidecar (or
+    /// garbage at the admission name) never satisfies `sidecar_sha256` /
+    /// `checksum_state`, so a foreign schema can never pass as verified.
+    #[test]
+    fn admission_reader_refuses_foreign_and_garbage_sidecars() {
+        let base = scratch("fail-closed");
+        let target = base.join("payload.dat");
+        std::fs::write(&target, b"payload bytes").unwrap();
+        let library_sidecar = base.join("payload.dat.library.json");
+        let foreign = LibrarySidecar {
+            sha256: "aa".repeat(32),
+            ..sidecar()
+        };
+        std::fs::write(&library_sidecar, foreign.json().unwrap()).unwrap();
+        assert_eq!(
+            crate::artifact_meta::checksum_state(&target),
+            crate::artifact_meta::ChecksumState::Unknown
+        );
+        assert_eq!(crate::artifact_meta::sidecar_sha256(&target), None);
+        std::fs::write(artifact_sidecar_path(&target), "{not json").unwrap();
+        assert_eq!(
+            crate::artifact_meta::checksum_state(&target),
+            crate::artifact_meta::ChecksumState::Unknown
+        );
+        assert_eq!(crate::artifact_meta::sidecar_sha256(&target), None);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

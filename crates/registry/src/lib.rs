@@ -53,8 +53,8 @@ pub use refresh::{
     merge_remote_fields, refresh_provenance,
 };
 pub use shared_library::{
-    LibraryCatalog, LibraryError, LibraryMethod, LibraryPlan, LibrarySidecar, ResolvedLibraryModel,
-    library_path, method_for_platform, plan_provision,
+    LIBRARY_SIDECAR_SUFFIX, LibraryCatalog, LibraryError, LibraryMethod, LibraryPlan,
+    LibrarySidecar, ResolvedLibraryModel, library_path, method_for_platform, plan_provision,
 };
 mod presets;
 pub use presets::{

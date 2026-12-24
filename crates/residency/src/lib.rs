@@ -852,10 +852,12 @@ impl Ledger {
     ///
     /// Enforced contract: the capacity/kind knobs in `config` are always
     /// applied. The device inventory is rebuilt from the new capacities
-    /// only while NO lease is live. With a live lease the rebuild is
-    /// skipped — the existing inventory keeps its committed slot/VRAM/lease
-    /// accounting (a warning names the skip). To get the inventory rebuilt,
-    /// drop every lease and call `configure` again.
+    /// whenever NO lease is live — including replacing an
+    /// explicitly installed multi-device inventory (re-install it with
+    /// `configure_devices` afterwards if needed). With a live lease the
+    /// rebuild is skipped — the existing inventory keeps its committed
+    /// slot/VRAM/lease accounting (a warning names the skip). To get the
+    /// inventory rebuilt, drop every lease and call `configure` again.
     pub fn configure(&self, config: LedgerConfig) {
         let mut inner = lock(&self.inner);
         let live = Self::live_leases(&inner.devices);
@@ -865,7 +867,7 @@ impl Ledger {
                  are live; capacity knobs applied, slot/VRAM accounting preserved (drop all \
                  leases and reconfigure to rebuild the inventory)"
             );
-        } else if inner.devices.len() <= 1 {
+        } else {
             inner.devices = Self::default_devices(&config.capacities);
         }
         inner.config = config;
@@ -1709,7 +1711,7 @@ mod audio_contention;
 /// never replace the device inventory while a lease is live.
 #[cfg(test)]
 mod configure_guard_tests {
-    use super::{DeviceId, DeviceSlot, Ledger, LedgerConfig};
+    use super::{DeviceId, DeviceSlot, Ledger, LedgerConfig, ResourceKind};
 
     /// A live lease pins the inventory: same device identities, slots,
     /// VRAM budgets, and committed/running accounting before and after,
@@ -1807,5 +1809,72 @@ mod configure_guard_tests {
         ledger.configure_devices(Vec::new());
         assert_eq!(ledger.devices(), before, "reset must be refused");
         drop(lease);
+    }
+
+    /// Zero leases: configure replaces even an explicitly installed
+    /// multi-device inventory with the default inventory built from the new
+    /// capacities (the stale-inventory skip is gone; re-install an explicit
+    /// inventory with `configure_devices` afterwards).
+    #[test]
+    fn configure_without_leases_replaces_multi_device_inventory() {
+        let ledger = Ledger::with_devices(
+            LedgerConfig::new(),
+            vec![DeviceSlot::single(0), DeviceSlot::single(1)],
+        );
+        assert_eq!(ledger.devices().len(), 2);
+
+        let mut config = LedgerConfig::new();
+        config.capacities.gpu_slots = 3;
+        config.capacities.vram_bytes = 4096;
+        ledger.configure(config);
+
+        let devs = ledger.devices();
+        assert_eq!(devs.len(), 1, "inventory must reflect the new config");
+        assert_eq!(devs[0].id, DeviceId::new(0));
+        assert_eq!(devs[0].name, "gpu:0");
+        assert_eq!(devs[0].gpu_slots, 3);
+        assert_eq!(devs[0].vram_bytes, 4096);
+        assert_eq!(devs[0].committed_gpu_slots, 0);
+        assert_eq!(devs[0].running_leases, 0);
+    }
+
+    /// A live lease pins the inventory even when it holds multiple devices:
+    /// configure applies the capacity knob but leaves every device row
+    /// (identities, slots, VRAM, committed/running accounting) untouched.
+    #[test]
+    fn configure_with_live_lease_keeps_multi_device_inventory() {
+        let ledger = Ledger::with_devices(
+            LedgerConfig::new(),
+            vec![DeviceSlot::single(0), DeviceSlot::single(1)],
+        );
+        let lease = ledger
+            .try_acquire(ResourceKind::Sd)
+            .expect("lease on gpu:0");
+        let before = ledger.devices();
+        assert_eq!(before.len(), 2);
+
+        let mut config = LedgerConfig::new();
+        config.capacities.gpu_slots = 8;
+        ledger.configure(config);
+
+        assert_eq!(ledger.devices(), before, "inventory must survive");
+        drop(lease);
+    }
+
+    /// Re-configuring with an identical configuration is a no-op for the
+    /// inventory: the rebuilt default device list equals the old one and
+    /// admission still works afterwards.
+    #[test]
+    fn configure_with_identical_config_is_harmless() {
+        let ledger = Ledger::new();
+        let before = ledger.devices();
+        assert_eq!(before.len(), 1);
+
+        ledger.configure(LedgerConfig::new());
+        ledger.configure(LedgerConfig::new());
+        assert_eq!(ledger.devices(), before, "identical config keeps the shape");
+
+        let lease = ledger.try_acquire(ResourceKind::Sd).expect("still admits");
+        assert_eq!(lease.device_id(), Some(DeviceId::new(0)));
     }
 }
