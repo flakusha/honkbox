@@ -260,14 +260,21 @@ pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
             (resolved, Some(root))
         }
         // The primary is a no-op, but recorded sibling parts are still
-        // cleaned; resolve the model root exactly as the split helper
-        // always did — an unresolvable root grants nothing.
-        Ok(DeletableTarget::Gone) => {
-            let root = path
-                .parent()
-                .and_then(|parent| std::fs::canonicalize(parent).ok());
-            (path, root)
-        }
+        // cleaned — only when the canonical parent is provably inside a
+        // scan root. An unresolvable parent degrades (no split cleanup);
+        // a resolvable parent outside every root refuses closed, exactly
+        // like OutsideRoots for a present target.
+        Ok(DeletableTarget::Gone) => match gone_split_root(&path, &roots) {
+            Ok(root) => (path, root),
+            Err(refusal) => {
+                tracing::warn!(slug, ?path, refusal = %refusal, "model deletion refused");
+                return super::openai_error_response(
+                    StatusCode::FORBIDDEN,
+                    format!("model {slug:?} cannot be deleted: {refusal}"),
+                    None,
+                );
+            }
+        },
         Err(refusal) => {
             // The host path stays server-side (same log policy as below);
             // the client body names only the slug and the refusal policy.
@@ -424,6 +431,34 @@ fn deletable_target(target: &Path, roots: &[PathBuf]) -> Result<DeletableTarget,
     Err(DeletionRefusal::OutsideRoots)
 }
 
+/// Model root for split cleanup on the `Gone` arm: the canonical parent
+/// of the (missing) catalog path, granted only when provably inside a
+/// configured scan root. The parent may equal a scan root (a model
+/// living directly under it): `delete_split_components` requires each
+/// component strictly inside this root, so the component is then
+/// strictly inside the scan root too. An uncanonicalizable parent (or
+/// no parent) degrades to `Ok(None)` — no split cleanup, as before —
+/// never a delete. A resolvable parent outside every canonicalized
+/// root (unresolvable roots grant nothing, as in `deletable_target`)
+/// refuses closed with `OutsideRoots`.
+fn gone_split_root(target: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf>, DeletionRefusal> {
+    let Some(parent) = target.parent() else {
+        return Ok(None);
+    };
+    let Ok(canonical_parent) = std::fs::canonicalize(parent) else {
+        return Ok(None);
+    };
+    for root in roots {
+        let Ok(root) = std::fs::canonicalize(root) else {
+            continue;
+        };
+        if canonical_parent == root || is_strictly_inside(&canonical_parent, &root) {
+            return Ok(Some(canonical_parent));
+        }
+    }
+    Err(DeletionRefusal::OutsideRoots)
+}
+
 /// Remove the scan-recorded non-primary parts of a split-GGUF group after
 /// its primary file is already gone. Destructive path, so maximally
 /// conservative: only the exact component paths the registry scan recorded
@@ -522,7 +557,10 @@ async fn delete_split_components(
 /// privileges).
 #[cfg(test)]
 mod delete_containment_tests {
-    use super::{DeletableTarget, DeletionRefusal, deletable_target, is_strictly_inside};
+    use super::{
+        DeletableTarget, DeletionRefusal, ModelComponent, deletable_target,
+        delete_split_components, gone_split_root, is_strictly_inside,
+    };
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -731,5 +769,84 @@ mod delete_containment_tests {
         assert!(is_strictly_inside(&root.join("m.gguf"), &root));
         assert!(!is_strictly_inside(&root, &root));
         assert!(!is_strictly_inside(root.parent().unwrap_or(&root), &root));
+    }
+
+    fn component(path: &Path) -> ModelComponent {
+        ModelComponent {
+            path: path.display().to_string(),
+            slug: "part".to_string(),
+            bytes: 1,
+            part_index: 2,
+            part_total: 2,
+        }
+    }
+
+    #[tokio::test]
+    async fn gone_parent_outside_roots_refuses_and_split_survives() {
+        let tmp = TempDir::new("gone-outside");
+        let root = tmp.path().join("roots");
+        std::fs::create_dir_all(&root).expect("create root");
+        let outside_dir = tmp.path().join("elsewhere");
+        let missing = outside_dir.join("missing.gguf");
+        let part = outside_dir.join("missing-00002.gguf");
+        write_file(&part, "keep me");
+        assert!(matches!(
+            deletable_target(&missing, std::slice::from_ref(&root)),
+            Ok(DeletableTarget::Gone)
+        ));
+        // The handler refuses here (403 OutsideRoots) before
+        // delete_split_components is ever called: no root is granted.
+        assert!(matches!(
+            gone_split_root(&missing, std::slice::from_ref(&root)),
+            Err(DeletionRefusal::OutsideRoots)
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&part).expect("read refused split back"),
+            "keep me",
+            "split part outside every scan root must survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn gone_parent_inside_root_grants_split_cleanup() {
+        let tmp = TempDir::new("gone-inside");
+        let root = tmp.path().join("roots");
+        let dir = root.join("repo");
+        let missing = dir.join("model.gguf");
+        let part = dir.join("model-00002.gguf");
+        write_file(&part, "part");
+        std::fs::create_dir_all(&dir).expect("create model dir");
+        let components = vec![component(&part)];
+        assert!(matches!(
+            deletable_target(&missing, std::slice::from_ref(&root)),
+            Ok(DeletableTarget::Gone)
+        ));
+        let granted = gone_split_root(&missing, std::slice::from_ref(&root))
+            .expect("gone split root granted")
+            .expect("gone split root resolves");
+        assert_eq!(granted, canonical(&dir));
+        let removed = delete_split_components(Some(&granted), &components).await;
+        assert_eq!(removed.len(), 1, "inside split part must be removed");
+        assert!(!part.exists(), "inside split part must be gone");
+    }
+
+    #[test]
+    fn gone_parent_at_root_granted_and_unresolvable_parent_degrades() {
+        let tmp = TempDir::new("gone-root-eq");
+        let root = tmp.path().join("roots");
+        std::fs::create_dir_all(&root).expect("create root");
+        // Parent equal to the scan root: components strictly inside the
+        // parent are strictly inside the root, so cleanup is granted.
+        let granted = gone_split_root(&root.join("missing.gguf"), std::slice::from_ref(&root))
+            .expect("parent at root granted")
+            .expect("parent at root resolves");
+        assert_eq!(granted, canonical(&root));
+        // Parent that cannot be canonicalized (does not exist): degrade
+        // to no split cleanup, never a refusal-turned-delete.
+        let phantom_parent = tmp.path().join("never-created").join("missing.gguf");
+        assert!(matches!(
+            gone_split_root(&phantom_parent, std::slice::from_ref(&root)),
+            Ok(None)
+        ));
     }
 }
