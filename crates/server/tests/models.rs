@@ -518,9 +518,14 @@ async fn refresh_is_idempotent_on_missing_roots() {
     server.shutdown().await;
 }
 
-/// A delete-test app: empty roots (the file being deleted is synthetic),
-/// optional swap manager for the residency guard.
-fn delete_app(catalog: ModelCatalog, swap: Option<Arc<swap::SwapManager>>) -> Arc<AppConfig> {
+/// A delete-test app: `llm_dirs` are the configured LLM scan roots (delete
+/// containment requires the weight file live under one), optional swap
+/// manager for the residency guard.
+fn delete_app(
+    catalog: ModelCatalog,
+    swap: Option<Arc<swap::SwapManager>>,
+    llm_dirs: Vec<std::path::PathBuf>,
+) -> Arc<AppConfig> {
     Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
@@ -528,7 +533,7 @@ fn delete_app(catalog: ModelCatalog, swap: Option<Arc<swap::SwapManager>>) -> Ar
         web_dist_dir: "web-dist".into(),
         catalog: Arc::new(RwLock::new(Arc::new(catalog))),
         roots: honkbox_registry::ModelRoots {
-            llm_dirs: Vec::new(),
+            llm_dirs,
             comfyui_dirs: Vec::new(),
             stt_dirs: Vec::new(),
             tts_dirs: Vec::new(),
@@ -602,12 +607,13 @@ async fn delete_removes_file_and_catalog_entry() {
         .expect("tmp bucket")
         .join(format!("honkbox-delete-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = std::fs::canonicalize(&dir).expect("canonical tmp dir");
     let file = dir.join("gone.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");
 
     let mut catalog = catalog_with(&["llm:gone.gguf", "llm:keep.gguf"]);
     catalog.data[0].path = file.display().to_string();
-    let app = delete_app(catalog, None);
+    let app = delete_app(catalog, None, vec![dir.clone()]);
 
     let (status, body) = delete_model(app.clone(), "llm:gone.gguf").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -635,7 +641,7 @@ async fn delete_removes_file_and_catalog_entry() {
 #[tokio::test]
 async fn delete_unknown_slug_is_404() {
     let (status, body) = delete_model(
-        delete_app(catalog_with(&["llm:a.gguf"]), None),
+        delete_app(catalog_with(&["llm:a.gguf"]), None, Vec::new()),
         "llm:nope.gguf",
     )
     .await;
@@ -662,7 +668,11 @@ async fn delete_resident_model_is_409() {
 
     let mut catalog = catalog_with(&[slug]);
     catalog.data[0].path = file.display().to_string();
-    let (status, body) = delete_model(delete_app(catalog, Some(seeded_swap(slug))), slug).await;
+    let (status, body) = delete_model(
+        delete_app(catalog, Some(seeded_swap(slug)), vec![dir.clone()]),
+        slug,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(file.exists(), "resident model's file must survive");
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("envelope");
@@ -890,6 +900,7 @@ async fn delete_split_gguf_group_removes_all_parts_and_sidecars() {
         .expect("tmp bucket")
         .join(format!("honkbox-delete-split-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = std::fs::canonicalize(&dir).expect("canonical tmp dir");
     let part1 = dir.join("family-7b-00001-of-00003.gguf");
     let part2 = dir.join("family-7b-00002-of-00003.gguf");
     let part3 = dir.join("family-7b-00003-of-00003.gguf");
@@ -902,7 +913,7 @@ async fn delete_split_gguf_group_removes_all_parts_and_sidecars() {
 
     let mut catalog = catalog_with(&[slug]);
     catalog.data[0] = grouped_entry(slug, &part1, &[part2.clone(), part3.clone()]);
-    let app = delete_app(catalog, None);
+    let app = delete_app(catalog, None, vec![dir.clone()]);
 
     let (status, body) = delete_model(app.clone(), slug).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -958,13 +969,14 @@ async fn delete_single_file_model_still_removes_exactly_one_path() {
         .expect("tmp bucket")
         .join(format!("honkbox-delete-single-{}", ulid::Ulid::new()));
     std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = std::fs::canonicalize(&dir).expect("canonical tmp dir");
     let file = dir.join("solo.gguf");
     std::fs::write(&file, b"weights").expect("write weight file");
 
     let mut catalog = catalog_with(&["llm:solo.gguf"]);
     catalog.data[0].path = file.display().to_string();
     assert!(catalog.data[0].components.is_empty(), "ungrouped entry");
-    let app = delete_app(catalog, None);
+    let app = delete_app(catalog, None, vec![dir.clone()]);
 
     let (status, body) = delete_model(app, "llm:solo.gguf").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -991,6 +1003,7 @@ async fn delete_split_group_with_missing_part_still_succeeds() {
             ulid::Ulid::new()
         ));
     std::fs::create_dir_all(&dir).expect("mkdir");
+    let dir = std::fs::canonicalize(&dir).expect("canonical tmp dir");
     let part1 = dir.join("family-3b-00001-of-00002.gguf");
     let part2 = dir.join("family-3b-00002-of-00002.gguf");
     let slug = "llm:family-3b-00001-of-00002.gguf";
@@ -999,7 +1012,7 @@ async fn delete_split_group_with_missing_part_still_succeeds() {
 
     let mut catalog = catalog_with(&[slug]);
     catalog.data[0] = grouped_entry(slug, &part1, std::slice::from_ref(&part2));
-    let app = delete_app(catalog, None);
+    let app = delete_app(catalog, None, vec![dir.clone()]);
 
     let (status, body) = delete_model(app, slug).await;
     assert_eq!(status, StatusCode::OK, "{body}");

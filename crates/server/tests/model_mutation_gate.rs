@@ -105,9 +105,10 @@ fn entry_with(id: &str, slug: &str) -> ModelCatalogEntry {
     }
 }
 
-/// A delete-test app: empty roots (the weight file is synthetic), no swap
-/// manager — the residency-lease gate is exercised in isolation.
-fn delete_app(catalog: ModelCatalog) -> Arc<AppConfig> {
+/// A delete-test app: `llm_root` is the configured LLM scan root holding the
+/// fixture weight file (delete containment requires it live under one), no
+/// swap manager — the residency-lease gate is exercised in isolation.
+fn delete_app(catalog: ModelCatalog, llm_root: &std::path::Path) -> Arc<AppConfig> {
     Arc::new(AppConfig {
         recognition: Arc::new(honkbox_recognition_worker::StubRecognition),
         auth: AuthConfig::default(),
@@ -115,7 +116,7 @@ fn delete_app(catalog: ModelCatalog) -> Arc<AppConfig> {
         web_dist_dir: "web-dist".into(),
         catalog: Arc::new(RwLock::new(Arc::new(catalog))),
         roots: honkbox_registry::ModelRoots {
-            llm_dirs: Vec::new(),
+            llm_dirs: vec![llm_root.to_path_buf()],
             comfyui_dirs: Vec::new(),
             stt_dirs: Vec::new(),
             tts_dirs: Vec::new(),
@@ -186,7 +187,7 @@ async fn delete_with_live_lease_is_409_model_busy() {
         data: vec![entry_with(slug, slug)],
     };
     catalog.data[0].path = file.display().to_string();
-    let app = delete_app(catalog);
+    let app = delete_app(catalog, &dir);
 
     let lease = lease_for(slug);
     let (status, body) = delete_model(app.clone(), slug).await;
@@ -236,7 +237,7 @@ async fn delete_after_lease_release_commits() {
         data: vec![entry_with(slug, slug)],
     };
     catalog.data[0].path = file.display().to_string();
-    let app = delete_app(catalog);
+    let app = delete_app(catalog, &dir);
 
     let lease = lease_for(slug);
     drop(lease);
@@ -275,7 +276,7 @@ async fn unrelated_model_deletable_while_other_leased() {
         data: vec![entry_with(held, held), entry_with(free, free)],
     };
     catalog.data[1].path = file.display().to_string();
-    let app = delete_app(catalog);
+    let app = delete_app(catalog, &dir);
 
     let lease = lease_for(held);
     let (status, body) = delete_model(app.clone(), free).await;
