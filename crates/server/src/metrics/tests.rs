@@ -830,9 +830,9 @@ fn stream_route_labels_are_within_routes_vocabulary() {
 /// `record_request` bumps (one increment per call on the same cell) while
 /// leaving the duration histogram sample count untouched. Both grids are
 /// process-wide, so the test holds `METRICS_GRID_LOCK` for the whole
-/// before/after window: sibling tests that record routed requests take
-/// the same lock (per request in the HTTP helpers), which makes the
-/// exact deltas below deterministic under parallel execution.
+/// before/after window: in test builds the request middleware records
+/// routed requests under the same lock, which makes the exact deltas
+/// below deterministic under parallel execution.
 #[test]
 fn record_request_count_skips_duration_histogram() {
     let _guard = METRICS_GRID_LOCK.blocking_lock();

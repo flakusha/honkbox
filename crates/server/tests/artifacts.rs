@@ -183,10 +183,6 @@ async fn post_chunks(
     headers: &[(&str, String)],
     parts: &[Chunk],
 ) -> (StatusCode, Value) {
-    // Serialize against the metrics-grid tests: the middleware records
-    // every routed request into the process-wide grids, so holding the
-    // lock for the request keeps it out of their before/after windows.
-    let _guard = crate::metrics::METRICS_GRID_LOCK.lock().await;
     let mut form = Form::new();
     for one in parts {
         let mut part_headers = HeaderMap::new();
@@ -223,8 +219,6 @@ async fn raw_request(
     headers: &[(&str, String)],
     body: Vec<u8>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    // See post_chunks: per-request lock against the metrics-grid tests.
-    let _guard = crate::metrics::METRICS_GRID_LOCK.lock().await;
     let method = Method::from_bytes(method.as_bytes()).expect("method");
     let mut builder = TestServer::client()
         .request(method, app.url(uri))

@@ -118,13 +118,20 @@ impl Handler for TrackMetrics {
         }
         let code = res.status_code.unwrap_or(StatusCode::OK).as_u16();
         let streaming = crate::metrics::STREAM_ROUTE_LABELS.contains(&route);
-        let dur_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if streaming {
-            // Streaming bodies outlive the hoop: elapsed is TTFB only, so
-            // skip the duration histogram (see `STREAM_ROUTE_LABELS`).
-            crate::metrics::record_request_count(route, code);
-        } else {
-            crate::metrics::record_request(route, code, started.elapsed());
+        let elapsed = started.elapsed();
+        let dur_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        {
+            // Test builds serialize this grid write with the metrics-grid
+            // unit tests before/after windows; release builds stay lock-free.
+            #[cfg(test)]
+            let _metrics_guard = crate::metrics::METRICS_GRID_LOCK.lock().await;
+            if streaming {
+                // Streaming bodies outlive the hoop: elapsed is TTFB only, so
+                // skip the duration histogram (see `STREAM_ROUTE_LABELS`).
+                crate::metrics::record_request_count(route, code);
+            } else {
+                crate::metrics::record_request(route, code, elapsed);
+            }
         }
         // Always answer with the resolved request id.
         if let Ok(value) = header::HeaderValue::from_str(&request_id) {
