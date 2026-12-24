@@ -61,6 +61,7 @@ fn series_value(body: &str, prefix: &str) -> u64 {
 
 #[test]
 fn exposition_counts_requests_and_buckets() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     // Parallel unit tests share the process-wide statics: assert >=, not ==.
     record_request("/v1/models", 200, Duration::from_millis(12));
     record_request("/v1/chat/stream", 200, Duration::from_nanos(5_000_000));
@@ -115,6 +116,7 @@ const EXPECTED_JOB_KINDS: [&str; 14] = [
 
 #[test]
 fn jobs_total_renders_bounded_grid() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     note_job_started("blender");
     note_job_started("not_a_job_kind");
     let body = exposition();
@@ -138,6 +140,7 @@ fn jobs_total_renders_bounded_grid() {
 
 #[test]
 fn build_info_is_present() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     let body = exposition();
     assert!(body.starts_with("# HELP honkbox_build_info"));
     assert!(body.contains("# TYPE honkbox_build_info gauge"));
@@ -178,6 +181,7 @@ fn kind_slots_match_model_kind_order() {
 /// reasons), so unpopulated kinds still expose their `0` series.
 #[test]
 fn kind_labeled_families_render_bounded_grids() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     note_model_load(ModelKind::Llm, LoadReason::Request);
     note_model_load(ModelKind::Tts, LoadReason::Preload);
     note_model_unload(ModelKind::Llm, UnloadReason::Ttl);
@@ -253,6 +257,7 @@ fn kind_labeled_families_render_bounded_grids() {
 /// `capacity` series instead of a fabricated zero.
 #[test]
 fn ledger_resource_gauges_report_committed_vs_capacity() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     use honkbox_residency::{Demand, Ledger, LedgerConfig, ResourceKind};
     let mut config = LedgerConfig::new();
     config.capacities.vram_bytes = 10_000;
@@ -593,6 +598,7 @@ fn assert_label_subset(body: &str, family: &str, label: &str, allowed: &[&str]) 
 /// golden; order and sample values are deliberately ignored.
 #[test]
 fn served_exposition_has_exact_family_set() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     let body = served_exposition();
     let mut families: Vec<&str> = body
         .lines()
@@ -610,6 +616,7 @@ fn served_exposition_has_exact_family_set() {
 #[test]
 #[allow(clippy::too_many_lines)] // one exhaustive vocabulary table
 fn served_exposition_has_closed_label_vocabularies() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     let body = served_exposition();
     let mut routes = EXPECTED_ROUTES.to_vec();
     routes.push("other");
@@ -728,6 +735,7 @@ fn served_exposition_has_closed_label_vocabularies() {
 /// route label is silently ignored, keeping the series set bounded.
 #[test]
 fn audio_admission_wait_records_by_route() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     note_audio_admission_wait("/v1/audio/speech", Duration::from_millis(3));
     note_audio_admission_wait("/v1/audio/nope", Duration::from_millis(3));
     let body = exposition();
@@ -750,6 +758,7 @@ fn audio_admission_wait_records_by_route() {
 /// ignored, keeping the series set bounded.
 #[test]
 fn native_audio_admission_wait_records_by_route() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     note_audio_admission_wait("/v1/transcribe", Duration::from_millis(4));
     note_audio_admission_wait("/v1/synthesize", Duration::from_millis(4));
     note_audio_admission_wait("/v1/audio/still-nope", Duration::from_millis(4));
@@ -819,12 +828,14 @@ fn stream_route_labels_are_within_routes_vocabulary() {
 
 /// `record_request_count` bumps exactly the counter/status cell
 /// `record_request` bumps (one increment per call on the same cell) while
-/// leaving the duration histogram sample count untouched. Parallel tests
-/// share the process-wide statics, so the duration delta is the only
-/// ordering-sensitive equality here; run with `--test-threads=1` if it
-/// ever flakes.
+/// leaving the duration histogram sample count untouched. Both grids are
+/// process-wide, so the test holds METRICS_GRID_LOCK for the whole
+/// before/after window: sibling tests that record routed requests take
+/// the same lock (per request in the HTTP helpers), which makes the
+/// exact deltas below deterministic under parallel execution.
 #[test]
 fn record_request_count_skips_duration_histogram() {
+    let _guard = METRICS_GRID_LOCK.blocking_lock();
     let route = "/v1/chat/stream";
     let code = 200u16;
     let label = format!("honkbox_requests_total{{route=\"{route}\",code=\"{code}\"}}");
