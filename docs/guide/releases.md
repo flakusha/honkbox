@@ -9,12 +9,16 @@ only checks the tag's shape, its ancestry and the version.
 Source of truth: [`release.yml`](../../.github/workflows/release.yml) and
 [`package-release.ts`](../../scripts/package-release.ts).
 
-**Status: CI-only / unmeasured.** No release build has completed on a
-GitHub-hosted runner. The 90-minute build timeout, the 14 GB runner disk
-budget, artifact sizes, and byte-reproducibility of the macOS `.tar.gz` and
-Windows `.zip` are estimates, not verified results; the acceptance criteria in
+**Status: DISABLED / unmeasured.** The `build` job in
+[`release.yml`](../../.github/workflows/release.yml) is inert (`if: ${{
+false }}`), so pushing a `v*` tag or dispatching the workflow validates the tag
+but compiles and publishes no release artifacts. No release build has completed
+on a GitHub-hosted runner: the 90-minute timeout, 14 GB runner disk budget,
+`ort` link source, `Lindera.dev` dictionary fetch, artifact sizes, and
+byte-reproducibility of the macOS `.tar.gz` and Windows `.zip` remain unverified.
+The acceptance criteria in
 [`FEAT-release-builds.md`](../../.plan/tickets/FEAT-release-builds.md) remain
-open.
+open; re-enable the `build` job only after one real runner build is verified.
 
 ## Guard: what the workflow enforces
 
@@ -45,9 +49,10 @@ git push origin vX.Y.Z
 # 3. watch the `Release` workflow in the Actions tab
 ```
 
-Pushing the tag triggers the workflow. When it succeeds, the artifacts are on
-the GitHub Release for that tag; treat this as a runbook for an untested build
-matrix until one real runner build completes.
+Pushing the tag triggers the workflow, but with the `build` job disabled it
+only runs the `guard` job — no artifacts are built or published. This section
+is a runbook for re-enabling a still-unverified build matrix after one real
+runner build succeeds.
 
 ## What is shipped
 

@@ -10,12 +10,15 @@
 # the per-OS native-dep steps of `test-rs`), so a release binary is produced
 # exactly like CI produces it. Do not "improve" them here.
 #
-# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (1.99.0); the
+# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (1.100); the
 # dtolnay action tag pins the same channel as CI.
 #
-# STATUS: unmeasured — no release build has completed on GitHub-hosted runners.
-# The 90-minute timeout, 14 GB runner disk budget and archive reproducibility
-# on macOS/Windows are estimates, not verified build results.
+# STATUS: DISABLED — the `build` job is inert (`if: ${{ false }}`), so neither a
+# `v*` tag push nor workflow_dispatch compiles or publishes release artifacts.
+# No release build has completed on GitHub-hosted runners: the 90-minute timeout,
+# 14 GB runner disk budget, ort link source, Lindera.dev dictionary fetch, and
+# macOS/Windows archive reproducibility remain unverified. See
+# `.plan/tickets/FEAT-release-builds.md`. The `guard` job still validates tags.
 name: Release
 
 on:
@@ -121,6 +124,12 @@ jobs:
   build:
     name: Build release (${{ matrix.os }}-${{ matrix.arch }})
     needs: guard
+    # Disabled pending real runner verification: the 90-minute timeout and
+    # 14 GB disk budget are unmeasured, `ort` has no link source provisioned,
+    # and the Lindera.dev IPADIC fetch succeeds once per clean build
+    # (FEAT-release-builds.md, .tmp/research/ReviewedReleaseBuild.md).
+    # `release` needs `build`, so it cannot publish either.
+    if: ${{ false }}
     runs-on: ${{ matrix.platform }}
     # A release build compiles llama.cpp + whisper.cpp + sd.cpp + audio.cpp +
     # ONNX Runtime from scratch on 4-core runners: a timeout would fail the
@@ -179,7 +188,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       # Cargo's download cache only. The target dir is NOT cached: a release
       # must be a clean build. Keyed by the lockfile, so a dependency bump
       # invalidates the cache.

@@ -5,7 +5,7 @@
 #
 # Workflow mirroring the local `bun run ci` gate job-for-job; local hook
 # checks (`hooks:check`) are not mirrored in CI.
-# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (channel 1.99.0),
+# Pins: BUN_VERSION below; Rust comes from rust-toolchain.toml (channel 1.100),
 # so the dtolnay action takes NO `toolchain:` input — the root pin is what
 # makes local and CI agree. No rust-cache/sccache at init (adopt on evidence).
 
@@ -44,7 +44,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Check TS/JSON formatting
         run: bunx dprint check
       - name: Check Rust formatting
@@ -121,7 +121,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps
         run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Clippy
@@ -154,7 +154,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
@@ -198,7 +198,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install Mesa Vulkan drivers
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Select lavapipe ICD
@@ -228,7 +228,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps
         run: sudo apt-get update && sudo apt-get install -y cmake clang llvm libvulkan-dev glslang-tools glslc spirv-headers
       - name: Set LIBCLANG_PATH
@@ -249,7 +249,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked --version 0.20.2
       - name: Check licenses, bans, advisories
@@ -282,7 +282,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install cargo-about
         run: cargo install cargo-about --locked --version 0.9.3 --features cli
       # Regenerates NOTICE (fails on licenses outside about.toml `accepted`) and diffs it.
@@ -306,7 +306,7 @@ jobs:
         run: bun run docs:api:check
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps
         run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Check docs
@@ -327,7 +327,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps
         run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       # Regenerates packages/web-ui/src/gen/ and fails on drift (git diff).
@@ -364,7 +364,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps
         run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers
       - name: Clippy (ash-compute)
@@ -393,7 +393,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Fetch vendored sources
         run: bun scripts/vendor-patches.ts sync
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.100
       - name: Install native build deps (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cmake clang libvulkan-dev glslang-tools glslc spirv-headers

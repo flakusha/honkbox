@@ -31,10 +31,15 @@ Resources: no GPU; CI runners only; per-run cargo target dirs (not shared betwee
 ## Notes
 
 - Audit evidence and the full risk list: `.tmp/research/ReviewedReleaseBuild.md`.
+- **Release builds are disabled** in `.github/workflows/release.yml` (`build`
+  job `if: ${{ false }}`): neither a `v*` tag push nor `workflow_dispatch` can
+  compile or publish artifacts until one real runner build is verified. Only the
+  `guard` job runs. `scripts/package-release.ts` and its tests stay intact.
 - The workflow is CI-only and **unmeasured**: no release build has ever completed
   on a GitHub-hosted runner. The 90-minute timeout, 14 GB runner disk budget,
-  artifact sizes, and macOS/Windows archive byte-reproducibility are estimates;
-  all acceptance boxes stay unchecked until real runner builds verify them.
+  `ort` link source, `Lindera.dev` fetch, artifact sizes, and macOS/Windows
+  archive byte-reproducibility are unverified; all acceptance boxes stay
+  unchecked until real runner builds verify them.
 - One build-time network fetch remains in every shipped feature set: the
   `Lindera.dev` IPADIC dictionary (`~12.9 MB`, embedded `~15.05 MB`, once per
   clean target dir). `.tmp/research/ReviewedReleaseBuild.md` §2.1 has the details.
