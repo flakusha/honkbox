@@ -17,6 +17,11 @@ describe("check-bun-licenses isAllowed", () => {
     expect(isAllowed("Apache-2.0 WITH LLVM-exception")).toBe(true);
   });
 
+  test("prototype-chain keys are not allowlisted", () => {
+    expect(isAllowed("constructor")).toBe(false);
+    expect(isAllowed("__proto__")).toBe(false);
+  });
+
   test("malformed expressions fail closed", () => {
     expect(() => isAllowed("(MIT")).toThrow();
     expect(() => isAllowed("MIT AND")).toThrow();

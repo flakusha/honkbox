@@ -21,23 +21,23 @@ Stable subset (all anchors read on the current tree):
 1. **`id` is the role pin.** The served `id` is the entry's explicit
    `advertise_as` default when one is declared, else its first declared
    alias, otherwise the registry slug (`[V]
-   crates/server/src/routes/catalog.rs:227-230`; `advertise_as` selection
+   crates/server/src/routes/catalog.rs:321-323`; `advertise_as` selection
    in `crates/server/src/routes/bindings.rs:29-35`; the marker is
    implemented and validated against the entry's own names in
-   `[[models.entry]] advertise_as`, `crates/server/src/config/entries.rs:132-153`).
+   `[[models.entry]] advertise_as`, `crates/server/src/config/entries.rs:140-165`).
    Pin a consumer role's `model` string to the advertised `id`.
 2. **`kind` is a negative chat filter only.** `kind == "llm"` passes; other
    known kinds fail; an absent `kind` stays chat-capable
-   (`[V] crates/server/src/routes/catalog.rs:232`). Do not use `kind` for
+   (`[V] crates/server/src/routes/catalog.rs:326`). Do not use `kind` for
    anything but excluding non-chat entries.
 3. **Flat `tool_calling` and `context_length` are advisory.**
    `tool_calling` mirrors the operator-overridable capability flag
-   (`[V] catalog.rs:240`, overrides at `:257-259`); `context_length` comes
-   from GGUF metadata or is `null` (`[V] catalog.rs:222-225,234`). Both are
+   (`[V] catalog.rs:334`, overrides at `:297-311`); `context_length` comes
+   from GGUF metadata or is `null` (`[V] catalog.rs:312-315,328`). Both are
    hints; neither is a guarantee.
 4. **`slug` is diagnostic.** The canonical registry identity, useful for
    logs and server-side resolution; never a role-pinning key
-   (`[V] catalog.rs:231`).
+   (`[V] catalog.rs:325`).
 5. **`ModelInfo.raw` (everything else in the entry) is debug-only.** Any
    field a consumer does not map to a typed field above is carried verbatim
    for debugging; building selection logic on it is unsupported
@@ -46,16 +46,16 @@ Stable subset (all anchors read on the current tree):
 Non-signals — fields that carry no selection signal regardless of consumer
 logic:
 
-- `owned_by` is the constant `"local"` (`[V] catalog.rs:233`).
+- `owned_by` is the constant `"local"` (`[V] catalog.rs:327`).
 - `max_output` stays `null`: honkbox has no per-model output ceiling
-  (`[V] catalog.rs:235-237`).
+  (`[V] catalog.rs:329-331`).
 - `thinking` stays `false`: no honkbox model declares thinking support
-  today (`[V] catalog.rs:238-239`).
+  today (`[V] catalog.rs:332-333`).
 - The nested `capabilities`, `metadata`, `components`, `path`, and `bytes`
   fields have no typed consumer field in the generic OpenAI-compatible
   mapping path (`.tmp/research/consumer-model-metadata-passthrough-2026-12-06.md:73-97`).
 - Flat `modalities` emits `"vision"` where some consumers check `"image"`
-  (`[V] catalog.rs:241-245`). Aligning that vocabulary is a consumer-side
+  (`[V] catalog.rs:335-339`). Aligning that vocabulary is a consumer-side
   decision, not a wire change from honkbox.
 
 Explicit non-claims. `role-selection-stable-v1` does **not** provide:
@@ -72,7 +72,7 @@ Explicit non-claims. `role-selection-stable-v1` does **not** provide:
 Alias rule: pin roles to the advertised `id`, never the `slug`. Requests
 carrying the `id`, the raw `slug`, or any declared alias all resolve
 through one predicate, `ModelCatalogEntry::matches_name`
-(`crates/api-types/src/api/models.rs:221-229`; chat resolution at
+(`crates/api-types/src/api/models.rs:281-283`; chat resolution at
 `crates/server/src/routes/openai_chat.rs:75-80`), but the slug can move
 when the underlying file changes, while the operator's explicit
 `advertise_as` default (or, absent one, the first declared alias) is the
@@ -108,7 +108,7 @@ should keep them apart.
   files the image pipeline uses as prompt-conditioning inputs. It is not a
   vector-embedding model; the SD runtime, not `/v1/embeddings`, is what
   consumes it (classification in
-  `crates/registry/src/lib.rs:190-191,429-448`; DTO comment
+  `crates/registry/src/lib.rs:190-191,441-448`; DTO comment
   `crates/api-types/src/api/models.rs:18-19`).
 - `POST /v1/embeddings` is the OpenAI-style vector endpoint. Its gate is
   the resolved catalog entry's `capabilities.embeddings = true` — a known
@@ -148,9 +148,9 @@ an embedding GGUF with `capabilities.embeddings = true`.
   ("rerank unavailable: no ranker model configured") instead of a score
   (`[V] rerank.rs:103-110`). `features.rerank` is a field of the
   `GET /v1/capabilities` response (`[V]
-  crates/api-types/src/api/capabilities.rs:387-390`), set from the same
+  crates/api-types/src/api/capabilities.rs:388-390`), set from the same
   predicate the route guards with
-  (`crates/server/src/routes/capabilities.rs:511-515` →
+  (`crates/server/src/routes/capabilities.rs:515-517` →
   `runtime_config::rerank_supported()`, defined at
   `crates/server/src/runtime_config.rs:128-136`) — it is a capability
   report, not a config key; the underlying switch is the python sidecar
@@ -196,9 +196,9 @@ code-level mismatches:
   (`[V] systemone.rs:45-48`).
 - A `score` answer is a string `level` (`score: String`) plus a numeric
   `confidence` — not a finite numeric score
-  (`[V] systemone.rs:86-92`).
+  (`[V] systemone.rs:93-99`).
 - A `noul` answer is `abstain: bool` plus `confidence` — not a numeric
-  in `0..=1` (`[V] systemone.rs:98-103`).
+  in `0..=1` (`[V] systemone.rs:100-106`).
 - Non-stub deployments return a named 501 prefixed `decision_unsupported`
   (`[V] crates/server/src/routes/systemone.rs:27,177-180`); only the stub
   static pipeline serves the route today

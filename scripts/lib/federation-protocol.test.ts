@@ -82,6 +82,9 @@ describe("mapJobToChatBody", () => {
     if (!unknown.ok) expect(unknown.submit.reason).toBe(REASON_UNKNOWN_MODEL);
     const missing = mapJobToChatBody({ ...JOB, model: undefined }, CAPS);
     if (!missing.ok) expect(missing.submit.reason).toBe(REASON_UNKNOWN_MODEL);
+    const proto = mapJobToChatBody({ ...JOB, model: "constructor" }, CAPS);
+    expect(proto.ok).toBe(false);
+    if (!proto.ok) expect(proto.submit.reason).toBe(REASON_UNKNOWN_MODEL);
   });
 
   test("refuses non-string prompts", () => {

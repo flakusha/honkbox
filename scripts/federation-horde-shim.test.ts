@@ -305,6 +305,39 @@ describe("pollOnce end to end", () => {
     }
   });
 
+  test("over-cap local response is cancelled at the cap instead of buffered", async () => {
+    let chunksDelivered = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksDelivered++;
+        controller.enqueue(
+          new Uint8Array(chunksDelivered === 1 ? 8 * 1024 * 1024 + 1 : 16),
+        );
+
+        if (chunksDelivered === 8) controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const h = harness(
+      [{ id: "job-cap", prompt: "hi", model: "horde-model" }],
+      new Map([
+        [
+          "http://127.0.0.1:8080/v1/chat/completions",
+          () => new Response(stream, { headers: { "content-type": "application/json" } }),
+        ],
+      ]),
+    );
+    await h.run();
+    expect(cancelled).toBe(true);
+    expect(chunksDelivered).toBeLessThan(8);
+    expect(h.lines.some((l) => l.includes("job=job-cap") && l.includes("state=deferred"))).toBe(
+      true,
+    );
+  });
+
   test("network failure on the local call defers the job for the next poll", async () => {
     const submits: HordeSubmit[] = [];
     let localAttempts = 0;

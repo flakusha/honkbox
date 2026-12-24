@@ -160,10 +160,26 @@ export function parseFlags(argv: readonly string[]): Record<string, string> {
 }
 
 async function readJson(response: Response, byteCap: number): Promise<unknown> {
-  const text = await response.text();
-  const bytes = Buffer.byteLength(text, "utf8");
-  if (bytes > byteCap) throw new Error(`response exceeds byte cap (${bytes} > ${byteCap})`);
-  return JSON.parse(text) as unknown;
+  const reader = response.body?.getReader();
+  if (reader === undefined) return JSON.parse(await response.text()) as unknown;
+
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value === undefined) continue;
+    bytes += value.byteLength;
+    if (bytes > byteCap) {
+      const message = `response exceeds byte cap (${bytes} > ${byteCap})`;
+      await reader.cancel(message).catch(() => {});
+      throw new Error(message);
+    }
+
+    chunks.push(value);
+  }
+
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as unknown;
 }
 
 function bearerHeaders(token: string): Record<string, string> {

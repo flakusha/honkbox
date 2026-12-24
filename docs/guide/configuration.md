@@ -511,9 +511,21 @@ truth audit, not a policy promise; refusal bodies are recorded as implemented.
 
 ## Logs
 
-`RUST_LOG` (default `info,honkbox_registry=warn`); `--log-file <path>` >
-`HONKBOX_LOG_FILE` (empty counts as unset; read once, in `logging::init`) >
-`<data_dir>/logs/honkbox.log` (stderr human-readable, file JSONL).
+`HONKBOX_LOG` > `RUST_LOG` > built-in `info,honkbox_registry=warn` select
+the env filter (first non-blank value wins; an unparseable directive keeps
+the default). The destination is `--log-file <path>` > `HONKBOX_LOG_FILE`
+(empty counts as unset; read once, in `logging::init`) >
+`<data_dir>/logs/honkbox.log` (stderr human-readable, file JSONL; the file
+rotates at 10 MiB to `<path>.1`).
+
+The writer is a bounded queue drained by one thread, read once at startup:
+`HONKBOX_LOG_QUEUE` (default 8192 records), `HONKBOX_LOG_MAX_LINE_BYTES`
+(default 8192; longer lines are escaped and truncated), and
+`HONKBOX_LOG_ERROR_WAIT_MS` (default 100 ms; a full queue makes
+`warn`/`error` wait up to this bound, then fall back to raw stderr).
+Non-positive or unparseable values warn and keep the default. Dropped
+`info`-level records are summarised by a rate-limited `log_dropped`
+warning in both sinks (`crates/server/src/logging.rs:362-435`).
 
 ## Registry cache
 

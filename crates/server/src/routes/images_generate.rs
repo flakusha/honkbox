@@ -14,7 +14,7 @@ use honkbox_api_types::{
     ImageArtifact, ImageB64, ImageVariantFailure, ImagesGenerationRequest,
     ImagesGenerationResponse, ModelCatalog, ModelKind, OpenAiError,
 };
-use salvo::http::{HeaderMap, ResBody, StatusCode};
+use salvo::http::{HeaderMap, ParseError, StatusCode};
 use salvo::prelude::{Depot, Json, Request, Response};
 
 use super::chat_prep::{admit_then_register, with_job_id};
@@ -27,7 +27,7 @@ use super::request_cache::{CacheKey, RequestCache};
 use super::{AppConfig, epoch_secs, resolve_model_entry};
 use crate::catalog::license_gate::LicenseRefusal;
 use crate::jobs::determinism::canonical_hash;
-use crate::salvo_support::{config, json, respond};
+use crate::salvo_support::{body_too_large, config, respond};
 
 /// A JSON response with compact JSON body and `application/json` content type.
 fn json_response<T: serde::Serialize + Send>(value: T) -> Response {
@@ -1757,17 +1757,23 @@ pub(crate) async fn post_images_generations_endpoint(
     depot: &mut Depot,
     res: &mut Response,
 ) {
-    req.set_secure_max_size(2 * 1024 * 1024);
+    let limit = 2 * 1024 * 1024;
+    req.set_secure_max_size(limit);
     let config = config(depot);
-    let body = match json::<ImagesGenerationRequest>(req).await {
+    let body = match req.parse_json::<ImagesGenerationRequest>().await {
         Ok(body) => body,
+        Err(ParseError::PayloadTooLarge) => {
+            return respond(res, body_too_large(limit));
+        }
         Err(error) => {
-            // Same plain-text named 400 as the previous adapter's `bad_request`.
-            let detail = error.detail.unwrap_or_default();
-            let mut bad = Response::default();
-            bad.status_code = Some(StatusCode::BAD_REQUEST);
-            bad.body = ResBody::from(detail.into_bytes());
-            return respond(res, bad);
+            return respond(
+                res,
+                super::openai_error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid generation request: {error}"),
+                    None,
+                ),
+            );
         }
     };
     respond(

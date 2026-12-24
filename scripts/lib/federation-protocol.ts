@@ -93,8 +93,11 @@ export function mapJobToChatBody(
     submit: { id: job.id, worker_name: caps.worker_name, state: "failed", reason },
   });
 
-  const slug = caps.model_map[job.model as string];
-  if (typeof job.model !== "string" || slug === undefined) return fail(REASON_UNKNOWN_MODEL);
+  const slug = typeof job.model === "string" && Object.hasOwn(caps.model_map, job.model)
+    ? caps.model_map[job.model]
+    : undefined;
+
+  if (slug === undefined) return fail(REASON_UNKNOWN_MODEL);
 
   if (typeof job.prompt !== "string" || job.prompt.length === 0) return fail(REASON_INVALID_PROMPT);
   if (Buffer.byteLength(job.prompt, "utf8") > caps.max_prompt_bytes) {

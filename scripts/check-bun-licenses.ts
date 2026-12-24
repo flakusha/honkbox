@@ -103,7 +103,7 @@ export function isAllowed(expr: string): boolean {
 
     if (token.kind !== "id") throw new Error(`unexpected ${token.value} in: ${expr}`);
     pos += 1;
-    return token.value in ALLOW;
+    return Object.hasOwn(ALLOW, token.value);
   };
 
   const parseAnd = (): boolean => {
@@ -188,7 +188,7 @@ export function main(root = "node_modules"): number {
     const key = `${name}@${version}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (key in EXCEPTIONS) continue;
+    if (Object.hasOwn(EXCEPTIONS, key)) continue;
     checked += 1;
     const license = licenseOf(pkg);
     if (license === undefined) {
