@@ -158,7 +158,11 @@ pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Respo
 /// removed with the primary. Guardrails: an unknown slug (alias or
 /// registry slug) is a 404; a resident or busy model (chat warm-set
 /// residency: resident, pinned, or in-flight) is refused with 409 — unload
-/// it first (`POST /v1/models/{slug}/unload`). Success removes the file(s),
+/// it first (`POST /v1/models/{slug}/unload`). A catalog path that
+/// resolves outside every configured scan root is refused with 403 before
+/// any filesystem mutation (finding N1; likewise when the target's
+/// containment cannot be proven, e.g. unreadable metadata); a path already
+/// gone from disk stays the idempotent no-op. Success removes the file(s),
 /// re-scans the registry roots (best-effort SQLite cache sync) and drops
 /// the entry from the shared catalog snapshot, then returns 200 naming
 /// exactly what was removed.
@@ -173,6 +177,7 @@ pub(crate) async fn post_model_unload(config: AppConfig, model: String) -> Respo
         (status = 500, description = "File removal failed", body = OpenAiError)
     )
 )]
+#[allow(clippy::too_many_lines)] // linear guard-then-delete pipeline
 pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
     let catalog = config.catalog_snapshot();
     let Some(entry) = catalog
@@ -239,12 +244,47 @@ pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
             Some(busy.code()),
         );
     }
-    let removed = match delete_model_path(&path).await {
+    // Scan-root containment (finding N1, reviewed ops 2026-12-22): the
+    // catalog is a snapshot, so a stale or tampered entry path must never
+    // turn into an arbitrary-file delete. Resolve the target (symlink-safe
+    // via canonicalize) and require it to sit strictly inside one of the
+    // configured scan roots BEFORE any filesystem mutation.
+    let roots = scan_root_paths(&config.roots);
+    let (target, model_root) = match deletable_target(&path, &roots) {
+        // The approved target is canonical, so its parent is already the
+        // canonical model root for split-part containment — no rescan.
+        Ok(DeletableTarget::Inside(resolved)) => {
+            let root = resolved
+                .parent()
+                .map_or_else(PathBuf::new, Path::to_path_buf);
+            (resolved, Some(root))
+        }
+        // The primary is a no-op, but recorded sibling parts are still
+        // cleaned; resolve the model root exactly as the split helper
+        // always did — an unresolvable root grants nothing.
+        Ok(DeletableTarget::Gone) => {
+            let root = path
+                .parent()
+                .and_then(|parent| std::fs::canonicalize(parent).ok());
+            (path, root)
+        }
+        Err(refusal) => {
+            // The host path stays server-side (same log policy as below);
+            // the client body names only the slug and the refusal policy.
+            tracing::warn!(slug, ?path, refusal = %refusal, "model deletion refused");
+            return super::openai_error_response(
+                StatusCode::FORBIDDEN,
+                format!("model {slug:?} cannot be deleted: {refusal}"),
+                None,
+            );
+        }
+    };
+    let removed = match delete_model_path(&target).await {
         Ok(removed) => removed,
         Err(err) => {
             // Host paths are operator data: log them server-side, never echo
             // them into a client error body.
-            tracing::error!(%err, slug, ?path, "model deletion failed");
+            tracing::error!(%err, slug, ?target, "model deletion failed");
             return super::openai_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("delete of model {slug:?} failed"),
@@ -256,8 +296,7 @@ pub(crate) async fn delete_model(config: AppConfig, model: String) -> Response {
     // part (escaped, missing, or not a regular file) never fails the
     // request — it is logged, not reported in the response body.
     let mut removed = removed;
-    let root = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    removed.extend(delete_split_components(&root, &components).await);
+    removed.extend(delete_split_components(model_root.as_deref(), &components).await);
     // Catalog rows: the file walk is the source of truth, so a rescan is
     // the honest row drop (it also syncs/prunes the registry SQLite cache).
     // Best-effort: if the rescan falls back to the cache (empty roots), the
@@ -298,6 +337,93 @@ async fn delete_model_path(path: &Path) -> std::io::Result<Vec<String>> {
     Ok(vec![path.display().to_string()])
 }
 
+/// Every configured scan root as a flat path list (the five `ModelRoots`
+/// buckets). `data_dir`-managed libraries participate only because the
+/// config layer already appends them to these buckets.
+fn scan_root_paths(roots: &honkbox_registry::ModelRoots) -> Vec<PathBuf> {
+    roots
+        .llm_dirs
+        .iter()
+        .chain(&roots.comfyui_dirs)
+        .chain(&roots.stt_dirs)
+        .chain(&roots.tts_dirs)
+        .chain(&roots.ocr_dirs)
+        .cloned()
+        .collect()
+}
+
+/// Outcome of the pre-delete containment check.
+#[derive(Debug)]
+enum DeletableTarget {
+    /// Already gone (stale catalog snapshot): the documented idempotent
+    /// no-op — nothing to remove, the catalog drop still proceeds.
+    Gone,
+    /// The canonicalized target; strictly inside one configured scan root.
+    Inside(PathBuf),
+}
+
+/// Why a delete target was refused before any mutation. The file's
+/// refusal convention: hand-rolled enum with `Display` + `Error`.
+#[derive(Debug)]
+enum DeletionRefusal {
+    /// The target exists but resolves outside every configured scan root
+    /// (or through a link that does). Refused closed: the route cannot
+    /// prove the path is operator-scoped model data.
+    OutsideRoots,
+    /// The target exists but its metadata is unreadable, so containment
+    /// cannot be proven. Refused closed.
+    Unverifiable,
+}
+
+impl std::fmt::Display for DeletionRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::OutsideRoots => "resolved path is outside every configured scan root",
+            Self::Unverifiable => "target metadata is unreadable; containment cannot be proven",
+        })
+    }
+}
+
+impl std::error::Error for DeletionRefusal {}
+
+/// Strict containment on canonical paths: `candidate` sits strictly below
+/// `root` (equal is refused — a scan root itself is never deletable).
+/// Both arguments must already be canonicalized for `starts_with` to be
+/// sound against `..` segments; see `deletable_target`.
+fn is_strictly_inside(candidate: &Path, root: &Path) -> bool {
+    candidate != root && candidate.starts_with(root)
+}
+
+/// Containment decision for `DELETE /v1/models/{slug}` (finding N1): pure
+/// std, no mutation, judgeable before anything is touched. The rule: a
+/// target whose final component is missing (`ErrorKind::NotFound`) is the
+/// stale-snapshot idempotent no-op (`Gone`); any other metadata error, or
+/// a target that exists but cannot be `canonicalize`d, is refused closed —
+/// the route never deletes a path it could not prove sits inside a scan
+/// root. Symlinks in the catalog path resolve to their destination, so a
+/// link inside a root pointing outside is refused. A root that cannot be
+/// canonicalized grants nothing. Returns the resolved path to delete on
+/// success.
+fn deletable_target(target: &Path, roots: &[PathBuf]) -> Result<DeletableTarget, DeletionRefusal> {
+    match target.symlink_metadata() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DeletableTarget::Gone);
+        }
+        Err(_) => return Err(DeletionRefusal::Unverifiable),
+        Ok(_) => {}
+    }
+    let resolved = std::fs::canonicalize(target).map_err(|_| DeletionRefusal::OutsideRoots)?;
+    for root in roots {
+        let Ok(root) = std::fs::canonicalize(root) else {
+            continue;
+        };
+        if is_strictly_inside(&resolved, &root) {
+            return Ok(DeletableTarget::Inside(resolved));
+        }
+    }
+    Err(DeletionRefusal::OutsideRoots)
+}
+
 /// Remove the scan-recorded non-primary parts of a split-GGUF group after
 /// its primary file is already gone. Destructive path, so maximally
 /// conservative: only the exact component paths the registry scan recorded
@@ -305,24 +431,25 @@ async fn delete_model_path(path: &Path) -> std::io::Result<Vec<String>> {
 /// whose path escapes the model root, is missing, or is not a regular file
 /// is skipped with a warning and never fails the request. Each removed
 /// part's provenance sidecar is cleared via the same helper the primary
-/// uses. Returns the display paths actually removed.
-async fn delete_split_components(root: &Path, components: &[ModelComponent]) -> Vec<String> {
+/// uses. `canonical_root` is the already-canonicalized model directory
+/// (computed once by the caller); `None` means it could not be resolved
+/// and grants nothing. Returns the display paths actually removed.
+async fn delete_split_components(
+    canonical_root: Option<&Path>,
+    components: &[ModelComponent],
+) -> Vec<String> {
+    let Some(canonical_root) = canonical_root else {
+        tracing::warn!("split-gguf parts skipped: model root unresolvable");
+        return Vec::new();
+    };
     let mut removed = Vec::new();
     for component in components {
         let path = PathBuf::from(&component.path);
         // Root containment mirrors the resolution the route applies to the
         // primary `entry.path`: a recorded sibling part always lives beside
         // it, so anything outside that directory is stale catalog data.
-        if !path.starts_with(root) {
-            tracing::warn!(
-                path = %component.path,
-                slug = %component.slug,
-                "split-gguf part skipped: recorded path escapes the model root"
-            );
-            continue;
-        }
-        let meta = match tokio::fs::metadata(&path).await {
-            Ok(meta) => meta,
+        let resolved = match std::fs::canonicalize(&path) {
+            Ok(resolved) => resolved,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 tracing::warn!(
                     path = %component.path,
@@ -331,6 +458,26 @@ async fn delete_split_components(root: &Path, components: &[ModelComponent]) -> 
                 );
                 continue;
             }
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    path = %component.path,
+                    slug = %component.slug,
+                    "split-gguf part skipped: path unresolvable"
+                );
+                continue;
+            }
+        };
+        if !is_strictly_inside(&resolved, canonical_root) {
+            tracing::warn!(
+                path = %component.path,
+                slug = %component.slug,
+                "split-gguf part skipped: recorded path escapes the model root"
+            );
+            continue;
+        }
+        let meta = match tokio::fs::metadata(&resolved).await {
+            Ok(meta) => meta,
             Err(err) => {
                 tracing::warn!(
                     %err,
@@ -349,12 +496,12 @@ async fn delete_split_components(root: &Path, components: &[ModelComponent]) -> 
             );
             continue;
         }
-        match tokio::fs::remove_file(&path).await {
+        match tokio::fs::remove_file(&resolved).await {
             Ok(()) => {
                 // Same rule as the primary: the sidecar must not outlive
                 // its file.
-                crate::downloads::remove_artifact_meta(&path).await;
-                removed.push(path.display().to_string());
+                crate::downloads::remove_artifact_meta(&resolved).await;
+                removed.push(resolved.display().to_string());
             }
             Err(err) => {
                 tracing::warn!(
@@ -367,4 +514,222 @@ async fn delete_split_components(root: &Path, components: &[ModelComponent]) -> 
         }
     }
     removed
+}
+
+/// Unit tests for the delete-route containment decision (finding N1):
+/// pure-std helpers, per-test temp dirs, no GPU/network/models. Symlink
+/// cases are unix-only (Windows CI cannot create symlinks without
+/// privileges).
+#[cfg(test)]
+mod delete_containment_tests {
+    use super::{DeletableTarget, DeletionRefusal, deletable_target, is_strictly_inside};
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Self-cleaning per-test scratch dir under the process temp root.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!(
+                "honkbox-delete-containment-{}-{name}-{nanos}",
+                std::process::id(),
+            ));
+            std::fs::create_dir_all(&dir).expect("create test temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_file(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dir");
+        }
+        std::fs::write(path, contents).expect("write test file");
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).expect("canonicalize test path")
+    }
+
+    #[test]
+    fn target_inside_scan_root_is_allowed() {
+        let tmp = TempDir::new("inside");
+        let root = tmp.path().join("roots");
+        let model = root.join("repo").join("model.gguf");
+        write_file(&model, "weights");
+        match deletable_target(&model, std::slice::from_ref(&root)) {
+            Ok(DeletableTarget::Inside(resolved)) => {
+                assert_eq!(resolved, canonical(&model));
+            }
+            other => panic!("expected Inside, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn target_outside_every_scan_root_is_refused() {
+        let tmp = TempDir::new("outside");
+        let root = tmp.path().join("roots");
+        let model = tmp.path().join("elsewhere").join("secret.txt");
+        write_file(&model, "keep me");
+        match deletable_target(&model, &[root]) {
+            Err(DeletionRefusal::OutsideRoots) => {}
+            other => panic!("expected OutsideRoots, got {other:?}"),
+        }
+        // Refusal happens before mutation: the file survives.
+        assert_eq!(
+            std::fs::read_to_string(&model).expect("read refused target back"),
+            "keep me",
+            "refused target must survive"
+        );
+    }
+
+    #[test]
+    fn missing_target_is_idempotent_gone() {
+        let tmp = TempDir::new("gone");
+        let root = tmp.path().join("roots");
+        std::fs::create_dir_all(&root).expect("create root");
+        let missing = root.join("deleted.gguf");
+        assert!(matches!(
+            deletable_target(&missing, &[root]),
+            Ok(DeletableTarget::Gone)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_target_is_refused_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new("unreadable");
+        let root = tmp.path().join("roots");
+        let locked = root.join("locked");
+        write_file(&locked.join("model.gguf"), "weights");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("lock test dir");
+        let target = locked.join("model.gguf");
+        // Root (uid 0) ignores permission modes; the test is meaningless there.
+        let judged = if std::fs::symlink_metadata(&target).is_ok() {
+            None
+        } else {
+            Some(deletable_target(&target, std::slice::from_ref(&root)))
+        };
+        // Restore before drop so TempDir cleanup can descend into `locked`.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+            .expect("unlock test dir");
+        if let Some(result) = judged {
+            assert!(
+                matches!(result, Err(DeletionRefusal::Unverifiable)),
+                "unreadable target must be refused, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scan_root_itself_is_not_deletable() {
+        let tmp = TempDir::new("rooteq");
+        let root = tmp.path().join("roots");
+        std::fs::create_dir_all(&root).expect("create root");
+        assert!(matches!(
+            deletable_target(&root, std::slice::from_ref(&root)),
+            Err(DeletionRefusal::OutsideRoots)
+        ));
+    }
+
+    #[test]
+    fn unresolvable_root_grants_nothing() {
+        let tmp = TempDir::new("badroot");
+        let real_root = tmp.path().join("real-roots");
+        let model = real_root.join("model.gguf");
+        write_file(&model, "weights");
+        let phantom = tmp.path().join("never-created");
+        assert!(matches!(
+            deletable_target(&model, &[phantom]),
+            Err(DeletionRefusal::OutsideRoots)
+        ));
+    }
+
+    #[test]
+    fn dotdot_laden_slug_cannot_escape() {
+        let tmp = TempDir::new("dotdot");
+        let root = tmp.path().join("roots");
+        write_file(&root.join("sub").join("placeholder"), "x");
+        let escape = tmp.path().join("escape.gguf");
+        write_file(&escape, "keep me");
+        // A catalog entry recorded with `..` segments: lexical
+        // `starts_with(root)` would accept it; canonical resolution must
+        // refuse it.
+        let laden = root.join("sub").join("..").join("..").join("escape.gguf");
+        assert!(matches!(
+            deletable_target(&laden, &[root]),
+            Err(DeletionRefusal::OutsideRoots)
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&escape).expect("read escape target back"),
+            "keep me",
+            "escape target must survive"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_inside_root_pointing_outside_is_refused() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new("symlink");
+        let root = tmp.path().join("roots");
+        std::fs::create_dir_all(&root).expect("create root");
+        let outside = tmp.path().join("outside.gguf");
+        write_file(&outside, "keep me");
+        let link = root.join("model.gguf");
+        symlink(&outside, &link).expect("create test symlink");
+        assert!(matches!(
+            deletable_target(&link, &[root]),
+            Err(DeletionRefusal::OutsideRoots)
+        ));
+        // The link target survives the refusal.
+        assert_eq!(
+            std::fs::read_to_string(&outside).expect("read symlink target back"),
+            "keep me",
+            "symlink target must survive"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_root_path_still_grants_containment() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new("rootlink");
+        let real_root = tmp.path().join("real-roots");
+        let model = real_root.join("model.gguf");
+        write_file(&model, "weights");
+        let link = tmp.path().join("roots-link");
+        symlink(&real_root, &link).expect("create root symlink");
+        // The operator configured the symlinked spelling of the root; the
+        // canonical comparison must still admit the model.
+        assert!(matches!(
+            deletable_target(&model, &[link]),
+            Ok(DeletableTarget::Inside(_))
+        ));
+    }
+
+    #[test]
+    fn strict_containment_rejects_root_equality() {
+        let tmp = TempDir::new("strict");
+        std::fs::create_dir_all(tmp.path().join("roots")).expect("create root dir");
+        let root = canonical(&tmp.path().join("roots"));
+        assert!(is_strictly_inside(&root.join("m.gguf"), &root));
+        assert!(!is_strictly_inside(&root, &root));
+        assert!(!is_strictly_inside(root.parent().unwrap_or(&root), &root));
+    }
 }
