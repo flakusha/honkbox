@@ -2034,11 +2034,11 @@ mod host_spill_tests {
             state.attention_views("kv").expect("views").positions.len(),
             2
         );
-        let stats = state.host_spill_stats();
-        assert!(stats.bytes_resident <= 32);
-        assert!(stats.bytes_high_water <= 32);
-        assert_eq!(stats.spills, 4);
-        assert_eq!(stats.evictions, 2, "spill cap holds two blocks");
+        let spill_stats = state.host_spill_stats();
+        assert!(spill_stats.bytes_resident <= 32);
+        assert!(spill_stats.bytes_high_water <= 32);
+        assert_eq!(spill_stats.spills, 4);
+        assert_eq!(spill_stats.evictions, 2, "spill cap holds two blocks");
     }
 
     #[test]

@@ -599,11 +599,11 @@ fn host_spill_budget_caps_resident_kv() {
         .len();
     assert_eq!(resident, 2, "resident KV is capped, not the position count");
     assert_eq!(state.len(), 6);
-    let stats = state.sequence.host_spill_stats();
-    assert!(stats.bytes_resident <= 64);
-    assert!(stats.bytes_high_water <= 64);
-    assert_eq!(stats.spills, 4);
-    assert_eq!(stats.evictions, 2, "spill cap holds two blocks");
+    let spill_stats = state.sequence.host_spill_stats();
+    assert!(spill_stats.bytes_resident <= 64);
+    assert!(spill_stats.bytes_high_water <= 64);
+    assert_eq!(spill_stats.spills, 4);
+    assert_eq!(spill_stats.evictions, 2, "spill cap holds two blocks");
 }
 
 #[test]

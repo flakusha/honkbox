@@ -1426,13 +1426,15 @@ fn qwen4_qsa_sparse_selection_matches_dense_mask() {
     }
 }
 
+type KeepCase = (&'static str, fn(usize, usize) -> bool);
+
 #[test]
 fn qwen4_qsa_sparse_attention_matches_dense_row() {
     let geometry = wide_geometry(160);
     let hybrid = geometry.hybrid_geometry();
     let weights = attention_weights(&geometry);
     let cancel = RequestCancel::new();
-    let cases: [(&str, fn(usize, usize) -> bool); 5] = [
+    let cases: [KeepCase; 5] = [
         ("single", |key, position| key == position),
         ("full block", |key, position| key < 64 || key == position),
         ("partial last block", |key, position| {
