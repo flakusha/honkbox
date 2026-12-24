@@ -539,6 +539,74 @@ fn qwen35_attention_key_block_is_configurable_and_validated() {
 }
 
 #[test]
+fn host_spill_budget_defaults_disabled_and_round_trips() {
+    let geometry = geometry(8);
+    let mut state = Qwen35AttentionState::new(&geometry).expect("state");
+    assert_eq!(state.host_spill_budget(), 0);
+    assert_eq!(
+        state.sequence.host_spill_stats(),
+        crate::llm::state::HostSpillStats::default()
+    );
+    let disabled = crate::llm::state::HostKvSpill::new(0);
+    assert!(!disabled.is_enabled());
+    state.set_host_spill_budget(64).expect("budget");
+    assert_eq!(state.host_spill_budget(), 64);
+    assert_eq!(state.copy().host_spill_budget(), 64);
+    state.set_host_spill_budget(0).expect("disable");
+    assert_eq!(state.host_spill_budget(), 0);
+}
+
+#[test]
+fn host_spill_budget_below_one_token_block_is_refused() {
+    let geometry = geometry(4);
+    let mut state = Qwen35AttentionState::new(&geometry).expect("state");
+    // f32, 2 KV heads, head_dim = value_dim = 2 -> 32 payload bytes per token.
+    let failure = state.set_host_spill_budget(31).expect_err("31 < 32");
+    assert!(
+        failure.to_string().contains("cannot hold one token block"),
+        "{failure}"
+    );
+    assert_eq!(
+        state.host_spill_budget(),
+        0,
+        "rejected budget must not apply"
+    );
+    state
+        .set_host_spill_budget(32)
+        .expect("exactly one block fits");
+    assert_eq!(state.host_spill_budget(), 32);
+}
+
+#[test]
+fn host_spill_budget_caps_resident_kv() {
+    let geometry = geometry(8);
+    let weights = weights();
+    let cancel = RequestCancel::new();
+    let mut state = Qwen35AttentionState::new(&geometry).expect("state");
+    // 32 payload bytes per token; a 64-byte budget keeps two resident.
+    state.set_host_spill_budget(64).expect("budget");
+    let x = values(geometry.hidden, 5);
+    for _ in 0..6 {
+        state
+            .append(&x, &geometry, &weights, &cancel)
+            .expect("append");
+    }
+    let resident = state
+        .sequence
+        .attention_views(LAYER)
+        .expect("views")
+        .positions
+        .len();
+    assert_eq!(resident, 2, "resident KV is capped, not the position count");
+    assert_eq!(state.len(), 6);
+    let stats = state.sequence.host_spill_stats();
+    assert!(stats.bytes_resident <= 64);
+    assert!(stats.bytes_high_water <= 64);
+    assert_eq!(stats.spills, 4);
+    assert_eq!(stats.evictions, 2, "spill cap holds two blocks");
+}
+
+#[test]
 fn tiled_attention_scratch_is_bounded_by_key_block_not_context() {
     let heads = 4;
     let kv_heads = 2;

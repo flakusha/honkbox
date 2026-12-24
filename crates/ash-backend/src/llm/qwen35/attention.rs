@@ -393,6 +393,35 @@ impl Qwen35AttentionState {
         Ok(())
     }
 
+    /// Configured host-RAM KV spill budget in bytes (`0` = disabled, default).
+    #[must_use]
+    pub fn host_spill_budget(&self) -> usize {
+        self.sequence.host_spill_cap_bytes()
+    }
+
+    /// Enable or disable the bounded host-RAM KV spill tier with a hard
+    /// `cap_bytes` budget.
+    ///
+    /// `0` leaves the tier disabled, which is the default and changes nothing.
+    /// A positive budget caps resident KV payload bytes: once an append would
+    /// exceed it, the oldest token moves from resident KV into the spill tier
+    /// (or is dropped FIFO once the tier is full), so spilled tokens stay
+    /// recoverable by [`Self::rewind`] until the tier evicts them.
+    ///
+    /// A budget below one token block is refused here, when it is applied,
+    /// with a named error, and the current budget stays unchanged. Applying a
+    /// budget discards any payloads already spilled, so set it before
+    /// appending.
+    pub fn set_host_spill_budget(&mut self, cap_bytes: usize) -> Result<(), VkError> {
+        let sequence = self
+            .sequence
+            .clone()
+            .with_host_spill_budget(cap_bytes)
+            .map_err(state_error)?;
+        self.sequence = sequence;
+        Ok(())
+    }
+
     /// Allocated KV element storage in bytes for the committed tokens.
     pub fn kv_bytes(&self) -> Result<u64, VkError> {
         self.sequence
