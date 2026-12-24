@@ -457,6 +457,31 @@ pub fn cell_ranges(
     Ok(ranges)
 }
 
+/// Intersect sorted half-open ranges with the valid key cells.
+///
+/// Padding cells stay in the KV cache but are dropped from the attended
+/// ranges, matching the dense prefill mask that blocks them. A run of
+/// padding cells inside a range splits it, so the result is still sorted
+/// and merged.
+pub(crate) fn clip_ranges(ranges: &[(u32, u32)], valid: &[bool]) -> Vec<(u32, u32)> {
+    let mut kept: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for &(start, stop) in ranges {
+        let mut cursor = start as usize;
+        while cursor < stop as usize {
+            if !valid[cursor] {
+                cursor += 1;
+                continue;
+            }
+            let run = cursor;
+            while cursor < stop as usize && valid[cursor] {
+                cursor += 1;
+            }
+            kept.push((run as u32, cursor as u32));
+        }
+    }
+    kept
+}
+
 /// One token's QSA selection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QsaSelection {
@@ -793,31 +818,43 @@ fn prefill_with(
             geometry,
             weights,
         )?;
-        let selection = indexer.select(&query_rows[row * width..(row + 1) * width], position)?;
-        let mut mask = selection.mask;
-        if padded {
-            for (key, value) in mask.iter_mut().enumerate() {
-                if !valid[row] || !valid[key] {
-                    *value = BLOCKED;
-                }
+        let query = &query_rows[row * width..(row + 1) * width];
+        let row_x = &x[row * hidden..(row + 1) * hidden];
+        let attended = if valid[row] {
+            let selection = indexer.select_ranges(query, position)?;
+            let kept = if padded {
+                clip_ranges(&selection.ranges, valid)
+            } else {
+                selection.ranges
+            };
+            match matmul {
+                Some(matmul) => attention_state
+                    .append_sparse_masked_gpu(row_x, &hybrid, attention, &kept, matmul, &cancel)?,
+                None => attention_state
+                    .append_sparse_masked(row_x, &hybrid, attention, &kept, &cancel)?,
             }
-        }
-        let attended = match matmul {
-            Some(matmul) => attention_state.append_masked_gpu(
-                &x[row * hidden..(row + 1) * hidden],
-                &hybrid,
-                attention,
-                Some(&mask),
-                matmul,
-                &cancel,
-            )?,
-            None => attention_state.append_masked(
-                &x[row * hidden..(row + 1) * hidden],
-                &hybrid,
-                attention,
-                Some(&mask),
-                &cancel,
-            )?,
+        } else {
+            // A padding row is blocked as a query, so its dense row is
+            // entirely `BLOCKED`; the reference softmax then stays uniform
+            // over the prefix, exactly as before.
+            let mask = vec![BLOCKED; row + 1];
+            match matmul {
+                Some(matmul) => attention_state.append_masked_gpu(
+                    row_x,
+                    &hybrid,
+                    attention,
+                    Some(&mask),
+                    matmul,
+                    &cancel,
+                )?,
+                None => attention_state.append_masked(
+                    row_x,
+                    &hybrid,
+                    attention,
+                    Some(&mask),
+                    &cancel,
+                )?,
+            }
         };
         out[row * hidden..(row + 1) * hidden].copy_from_slice(&attended);
     }

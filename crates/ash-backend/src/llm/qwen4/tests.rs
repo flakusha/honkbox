@@ -1535,3 +1535,192 @@ fn qwen4_qsa_sparse_selection_is_bounded_by_selection_not_context() {
         "representation is context-independent"
     );
 }
+
+use super::qsa::{
+    clip_ranges, prefill as qsa_prefill, queries as qsa_queries, raw_keys as qsa_raw_keys,
+};
+
+/// The pre-ranged prefill: one dense additive mask row per query row.
+fn dense_qsa_prefill_reference(
+    x: &[f32],
+    valid: &[bool],
+    geometry: &Qwen4Geometry,
+    attention: &Qwen35AttentionWeights,
+    weights: &QsaIndexerWeights,
+) -> Vec<f32> {
+    let rows = valid.len();
+    let hidden = geometry.hidden;
+    let qsa = &geometry.qsa;
+    let width = qsa.query_width();
+    let dim = qsa.head_dim;
+    let query_rows = qsa_queries(x, rows, 0, geometry, weights).unwrap();
+    let raw_rows = qsa_raw_keys(x, rows, geometry, weights).unwrap();
+    let hybrid = geometry.hybrid_geometry();
+    let mut indexer = QsaIndexerState::new(geometry).unwrap();
+    let mut attention_state = Qwen35AttentionState::new(&hybrid).unwrap();
+    let cancel = RequestCancel::new();
+    let mut out = vec![0.0; rows * hidden];
+    for row in 0..rows {
+        indexer
+            .push_key(
+                &raw_rows[row * dim..(row + 1) * dim],
+                row as u64,
+                geometry,
+                weights,
+            )
+            .unwrap();
+        let selection = indexer
+            .select(&query_rows[row * width..(row + 1) * width], row as u64)
+            .unwrap();
+        let mut mask = selection.mask;
+        for (key, value) in mask.iter_mut().enumerate() {
+            if !valid[row] || !valid[key] {
+                *value = BLOCKED;
+            }
+        }
+        let attended = attention_state
+            .append_masked(
+                &x[row * hidden..(row + 1) * hidden],
+                &hybrid,
+                attention,
+                Some(&mask),
+                &cancel,
+            )
+            .unwrap();
+        out[row * hidden..(row + 1) * hidden].copy_from_slice(&attended);
+    }
+    out
+}
+
+fn assert_bits_eq(actual: &[f32], expected: &[f32], context: &str) {
+    assert_eq!(actual.len(), expected.len(), "{context}: length mismatch");
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "{context} index {index}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn qwen4_qsa_prefill_ranges_match_dense_bit_exactly() {
+    let geometry = geometry();
+    let attention = attention_weights(&geometry);
+    let indexer = indexer_weights(&geometry);
+    // Seven rows exercise the tail group (row 6 is a partial own group) and
+    // the padding pattern covers padding rows plus padding keys that fall
+    // inside a selected range.
+    let valid = [true, true, false, true, true, false, true];
+    let x = values(valid.len() * geometry.hidden, 91);
+    let dense = dense_qsa_prefill_reference(&x, &valid, &geometry, &attention, &indexer);
+    let ranged = qsa_prefill(&x, &valid, &geometry, &attention, &indexer).unwrap();
+    assert_bits_eq(&ranged, &dense, "padded prefill");
+}
+
+#[test]
+fn qwen4_qsa_prefill_padding_rows_stay_blocked() {
+    let geometry = geometry();
+    let attention = attention_weights(&geometry);
+    let indexer = indexer_weights(&geometry);
+    let rows = 6;
+    let x = values(rows * geometry.hidden, 93);
+    let all_valid = [true; 6];
+    let padded = [true, true, false, true, true, true];
+    let reference = qsa_prefill(&x, &all_valid, &geometry, &attention, &indexer).unwrap();
+    let ranged = qsa_prefill(&x, &padded, &geometry, &attention, &indexer).unwrap();
+    let dense = dense_qsa_prefill_reference(&x, &padded, &geometry, &attention, &indexer);
+    assert_bits_eq(&ranged, &dense, "padding rows vs dense reference");
+    let hidden = geometry.hidden;
+    // The padding row is blocked as a query: at position 2 its dense row is
+    // entirely `BLOCKED`, so the softmax is uniform, unlike real attention.
+    assert_ne!(
+        ranged[2 * hidden..3 * hidden],
+        reference[2 * hidden..3 * hidden],
+        "padding row must not attend like a valid row"
+    );
+    // The padding cell is never inside a later valid row's kept ranges.
+    let qsa = &geometry.qsa;
+    let raw_rows = qsa_raw_keys(&x, rows, &geometry, &indexer).unwrap();
+    let query_rows = qsa_queries(&x, rows, 0, &geometry, &indexer).unwrap();
+    let mut state = QsaIndexerState::new(&geometry).unwrap();
+    for row in 0..rows {
+        state
+            .push_key(
+                &raw_rows[row * qsa.head_dim..(row + 1) * qsa.head_dim],
+                row as u64,
+                &geometry,
+                &indexer,
+            )
+            .unwrap();
+        if row < 3 {
+            continue;
+        }
+        let selection = state
+            .select_ranges(
+                &query_rows[row * qsa.query_width()..(row + 1) * qsa.query_width()],
+                row as u64,
+            )
+            .unwrap();
+        let kept = clip_ranges(&selection.ranges, &padded);
+        assert!(
+            !kept
+                .iter()
+                .any(|&(start, stop)| (start as usize..stop as usize).contains(&2)),
+            "row {row} attends the padding cell: {kept:?}"
+        );
+        assert!(
+            kept.iter()
+                .any(|&(start, stop)| (start as usize..stop as usize).contains(&row)),
+            "row {row} must attend its own cell: {kept:?}"
+        );
+    }
+}
+
+#[test]
+fn qwen4_qsa_prefill_empty_and_single_token() {
+    let geometry = geometry();
+    let attention = attention_weights(&geometry);
+    let indexer = indexer_weights(&geometry);
+    assert!(qsa_prefill(&[], &[], &geometry, &attention, &indexer).is_err());
+    let x = values(geometry.hidden, 95);
+    for valid in [true, false] {
+        let dense = dense_qsa_prefill_reference(&x, &[valid], &geometry, &attention, &indexer);
+        let ranged = qsa_prefill(&x, &[valid], &geometry, &attention, &indexer).unwrap();
+        assert_bits_eq(&ranged, &dense, &format!("single token valid={valid}"));
+    }
+}
+
+#[test]
+fn qwen4_qsa_prefill_mask_is_bounded_by_selection_not_context() {
+    let geometry = QsaGeometry {
+        group: 4,
+        top_k: 2048,
+        heads: 1,
+        head_dim: 2,
+    };
+    geometry.validate().unwrap();
+    let groups: Vec<usize> = (0..MAX_SELECTED_GROUPS).map(|pool| pool * 2).collect();
+    let position = 131_071usize;
+    let ranges = cell_ranges(&groups, position, &geometry).unwrap();
+    let mut valid = vec![true; position + 1];
+    for padding in [5usize, 9, 10, 131_000] {
+        valid[padding] = false;
+    }
+    let kept = clip_ranges(&ranges, &valid);
+    // Only padding keys inside a range split it; padding keys outside any
+    // range cost nothing.
+    assert!(
+        kept.len() <= ranges.len() + 3,
+        "{} vs {}",
+        kept.len(),
+        ranges.len()
+    );
+    assert!(kept.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+    let kept_bytes = kept.len() * std::mem::size_of::<(u32, u32)>();
+    let dense_bytes = (position + 1) * std::mem::size_of::<f32>();
+    assert!(
+        kept_bytes * 100 < dense_bytes,
+        "{kept_bytes} vs {dense_bytes}"
+    );
+}
