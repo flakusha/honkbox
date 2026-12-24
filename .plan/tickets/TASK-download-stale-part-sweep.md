@@ -5,7 +5,7 @@
 
 <!-- markdownlint-disable MD013 MD034 -->
 
-Status: in progress
+Status: done
 Priority: P2
 Epic: epic-managed-model-acquisition
 Owner: unassigned
@@ -33,7 +33,7 @@ never reclaimed. No ticket exists (inventory §6 row 4).
 - [x] A `.part` belonging to a running job survives the sweep (fixture).
 - [x] With no configured age threshold, the sweep returns an empty removal list and removes no file (fixture in `crates/server/src/downloads/sidecars.rs`).
 - [x] The startup log distinguishes "counted" from "swept".
-- [ ] `bun run test:server` is green and no existing resume fixture regresses.
+- [x] `bun run test:server` is green and no existing resume fixture regresses. Verified 2026-12-24 on residuals tip `5349719f1`: `CARGO_TARGET_DIR=/tmp/honkbox/cargo-residuals bun run test:server` EXIT 0 (126 binaries, 66,471 passed, 0 failed, 91 ignored; log `.tmp/intercom/test-server-residuals-final2-2026-12-24.log`).
 
 ## Non-goals
 
@@ -74,30 +74,23 @@ Scoped gates green on master `12486d7e` (dev checkout, `CARGO_TARGET_DIR=/tmp/ho
 
 Code evidence: `crates/server/src/downloads/sidecars.rs:81` (`STALE_PART_MAX_AGE`), `:100-138` (`sweep_stale_parts`), sweep tests at `sidecars.rs:477,502,521,524,533,553` and orphan/live-job fixtures at `crates/server/src/downloads/tests.rs:304,324,344,358`; startup call/log at `crates/server/src/main.rs:1229-1242`; `DownloadManager::live_destinations` at `crates/server/src/downloads/state.rs:590`.
 
-Status remains `in-progress`: acceptance box `bun run test:server` (`:36`) is left unticked because the full server suite was NOT run in this light-gate closeout. The scoped suites above are green, but the full suite remains owed before that box can be ticked and Status set to `done`.
+Status set to `done` 2026-12-24: the `:36` box above is ticked on the full-suite EXIT 0 recorded under `## Suite blocker resolved (2026-12-24)`; the scoped suites above remain the sweep-specific evidence.
 
 ## Owed gates (2026-12-19)
 
-- `bun run test:server` — NOT RUN (full server suite, out of light-gate scope; the only unticked acceptance box at `:36`).
-- Not run in this closeout: `bun run codegen:check`, `bun run check`.
+- Resolved 2026-12-24: `bun run test:server` EXIT 0 (see below); no gate remains owed from this ticket. `bun run codegen:check` / `bun run check` were not claimed in this closeout.
 
-## Suite blocker (2026-12-19)
+## Suite blocker resolved (2026-12-24)
 
-- `bun run test:server` (`bun scripts/cargo.ts test --locked -p honkbox-server`) ran once as
-  the shared gate: build OK, EXIT 101 at `--test discovery_inference` (683 passed; 2
-  failed; 1 ignored). Failing:
-  `checksum_mismatch_refused_on_inference_and_bytes_kept` (expected 409, got 200) and
-  `checksum_mismatch_refused_on_chat_stream_and_bytes_kept` (expected 409, got 200).
-- Standalone rerun of both: deterministic, same 2 failures (0.07s). Not ENOSPC, sccache,
-  Bus error or lock: the registry rlib was rebuilt 19:51 today from the current source.
-- Attribution: unrelated to this ticket (discovery/checksum admission, not `.part` sweep).
-  The deferred admission fill (`registry::admit_pending`, spawned only from `main.rs`)
-  landed on master `41101485` (`.tmp/intercom/FIXED-startup-hashing-2026-12-18.md`); the
-  ported test assumes scan/refresh-time admission (it was green at
-  `.tmp/gates-bughunt-full-test-server-lane5-final.log:1605,1610` in
-  `tree/fix-bughunt-2026-12-18`). Fixing it belongs to that lane, not this one.
-- Logs: `.tmp/gates-wave9/test-server-retry2.log`,
-  `.tmp/gates-wave9/discovery-inference-checksum.log`. Box `:36` stays unticked.
+- The 2026-12-19 EXIT 101 at `--test discovery_inference` is resolved: those
+  checksum-admission expectations were stale (discovery_inference stale-resolved). The
+  remaining residuals behind the later red runs were R1/R3 expectation drift, R2 a real
+  replay-annotation bug, and R4/R8/R9 test defects (R9: shared metrics-grid
+  serialization, commit `5349719f1`).
+- Full suite green 2026-12-24 on residuals tip `5349719f1`:
+  `CARGO_TARGET_DIR=/tmp/honkbox/cargo-residuals bun run test:server` EXIT 0
+  (126 binaries, 66,471 passed, 0 failed, 91 ignored;
+  `.tmp/intercom/test-server-residuals-final2-2026-12-24.log`).
 
 ## Verified (2026-12-23)
 
@@ -108,4 +101,4 @@ Scoped gates green in `tree/ironout-2026-12-23` (branch `ironout-2026-12-23`, ba
 | `cargo test --locked -p honkbox-server --bin honkbox downloads` | 0 | 108 passed, 0 failed, 767 filtered |
 | `cargo test --locked -p honkbox-server --bin honkbox downloads::sidecars` | 0 | 9 passed, 0 failed, 866 filtered (includes the sweep fixtures) |
 
-The broad acceptance box at `:36` (`bun run test:server` green) stays UNTICKED: the full server suite is red on unrelated pre-existing `discovery_inference` checksum-admission failures documented in `## Suite blocker (2026-12-19)`, not on the `.part` sweep. No resume fixture regressed in the scoped suites.
+The broad acceptance box at `:36` (`bun run test:server` green) was UNTICKED in this 2026-12-23 closeout and is now ticked: superseded 2026-12-24 by the full-suite EXIT 0 in `## Suite blocker resolved (2026-12-24)`. No resume fixture regressed in the scoped suites.

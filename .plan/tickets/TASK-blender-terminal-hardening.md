@@ -1,6 +1,6 @@
 # TASK: Blender terminal hardening
 
-Status: in progress
+Status: done
 
 ## Remaining
 
@@ -160,18 +160,8 @@ Status stays `in progress`: one ticket Verification gate remains unrun.
 
 ## Owed gates (2026-12-19)
 
-- `bun run test:server`
+- Resolved 2026-12-24: `bun run test:server` EXIT 0 (see Suite close-out below).
 
-## Suite blocker (2026-12-19)
+## Suite close-out (2026-12-24)
 
-- `bun run test:server` ran once as the shared gate: build OK, EXIT 101 at
-  `--test discovery_inference` (683 passed; 2 failed; 1 ignored):
-  `checksum_mismatch_refused_on_inference_and_bytes_kept` and
-  `checksum_mismatch_refused_on_chat_stream_and_bytes_kept` (expected 409, got 200).
-- Standalone rerun deterministic; not an environment error (registry rlib rebuilt from
-  current source). Unrelated to Blender: deferred admission fill
-  (`registry::admit_pending`, spawned only from `main.rs`) landed on master `41101485`
-  (`.tmp/intercom/FIXED-startup-hashing-2026-12-18.md`) and the ported test assumes
-  scan/refresh-time admission (green at
-  `.tmp/gates-bughunt-full-test-server-lane5-final.log:1605,1610`). Out of scope here.
-- Logs: `.tmp/gates-wave9/test-server-retry2.log`. Status stays `in progress`.
+- The 2026-12-19 suite-blocker note is dropped as stale: `CARGO_TARGET_DIR=/tmp/honkbox/cargo-residuals bun run test:server` EXIT 0 on residuals tip `5349719f1` (126 binaries, 66,471 passed, 0 failed, 91 ignored; `.tmp/intercom/test-server-residuals-final2-2026-12-24.log`), covering the `supervisor`, `blender_exec`, and `blender_jobs` binaries and the bin ledger unit tests. All acceptance boxes were already ticked on the scoped gates recorded above; `bun run codegen:check` remains as recorded green (2026-12-19) and was not rerun here. Status set to `done`.
