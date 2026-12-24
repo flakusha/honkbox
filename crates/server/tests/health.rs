@@ -144,12 +144,20 @@ async fn health_with_accept(accept: Option<&str>) -> (StatusCode, String, String
 
 /// A missing asset-like path under the (unbuilt) docs tree 404s with a hint
 /// naming the docs build command instead of answering 200 with the fallback
-/// page; extension-less SPA deep routes still get the 200 fallback (non-dev).
+/// page; extension-less SPA deep routes still get the 200 fallback.
 /// The exact `/api-docs` and `/api-docs/index.html` URLs redirect (see
 /// `api_docs_index_redirects_to_openapi`), so a sibling path is probed.
 #[tokio::test]
 async fn ui_fallback_404s_asset_paths_keeps_spa_routes() {
-    let server = TestServer::start(salvo_app::router(&Arc::new(test_app()))).await;
+    // Hermetic empty web-dist in dev-disk mode: the embedded bundle is
+    // compile-time and may legitimately contain an `api-docs/` build, which
+    // would make the missing-asset assertion environment-dependent.
+    let base = std::env::temp_dir().join(format!("honkbox-k2-noassets-{}", std::process::id()));
+    std::fs::create_dir_all(&base).expect("create empty web-dist fixture");
+    let mut config = test_app();
+    config.dev = true;
+    config.web_dist_dir = base.clone();
+    let server = TestServer::start(salvo_app::router(&Arc::new(config))).await;
     let client = TestServer::client();
 
     let response = server
@@ -171,6 +179,7 @@ async fn ui_fallback_404s_asset_paths_keeps_spa_routes() {
     assert_eq!(status, StatusCode::OK);
 
     server.shutdown().await;
+    std::fs::remove_dir_all(&base).expect("clean web-dist fixture");
 }
 
 /// While the typedoc build is absent, the advertised
