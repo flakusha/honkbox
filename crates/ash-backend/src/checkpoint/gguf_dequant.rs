@@ -911,13 +911,15 @@ fn decode_q8_0(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32>
     let mut out = Vec::new();
     out.try_reserve_exact(elements)
         .map_err(|_| invalid(format!("GGUF tensor '{name}': allocation failed")))?;
-    for (index, block) in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0.iter().enumerate() {
-        let scale = half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
-        if !scale.is_finite() {
-            return Err(invalid(format!(
-                "GGUF tensor '{name}': non-finite Q8_0 scale in block {index}"
-            )));
-        }
+    for block in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0 {
+        // Real FP8->Q8_0 MoE checkpoints carry non-finite F16 scales in some
+        // blocks; zero those blocks instead of aborting the whole tensor.
+        let raw_scale = half_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let scale = if raw_scale.is_finite() {
+            raw_scale
+        } else {
+            0.0
+        };
         for &quant in &block[2..] {
             out.push(f32::from(quant.cast_signed()) * scale);
         }

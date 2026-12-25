@@ -132,11 +132,11 @@ fn gguf_dequant_q8_0_multiple_blocks_and_refusals() {
 
     assert!(decode_gguf_tensor(&bytes, &tensor(8, &[31], bytes.len())).is_err());
     assert!(decode_gguf_tensor(&[0_u8; 33], &tensor(8, &[Q8_0_BLOCK_VALUES], 33)).is_err());
+    // Real FP8->Q8_0 checkpoints carry non-finite scales; those blocks decode to zero.
     let nan = q8_0_block(0x7e00, &[1_i8; Q8_0_BLOCK_VALUES]);
-    let error = decode_gguf_tensor(&nan, &tensor(8, &[Q8_0_BLOCK_VALUES], nan.len()))
-        .expect_err("non-finite scale")
-        .to_string();
-    assert!(error.contains("non-finite"), "{error}");
+    let values = decode_gguf_tensor(&nan, &tensor(8, &[Q8_0_BLOCK_VALUES], nan.len()))
+        .expect("non-finite scale decodes as zero");
+    assert_eq!(values, vec![0.0; Q8_0_BLOCK_VALUES]);
 }
 
 #[test]

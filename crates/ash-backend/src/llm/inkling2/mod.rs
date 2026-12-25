@@ -6,9 +6,9 @@
 
 pub mod admit;
 pub mod forward;
+pub mod loader;
 #[cfg(test)]
 mod tests;
-pub mod loader;
 
 pub use admit::{ARCHITECTURE, Geometry};
 pub use forward::Inkling2Session;

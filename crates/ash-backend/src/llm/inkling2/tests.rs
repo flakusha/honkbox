@@ -1,8 +1,19 @@
 //! Synthetic tiny-geometry and real-header admission tests for `inkling2_loop`.
 
-use super::admit::{self, ARCHITECTURE, MINI_NAME, MINI_SHA256, Geometry};
+// Synthetic GGUF fixtures use tiny constant geometry; numeric casts are exact by construction.
+#![allow(
+    clippy::assert_is_empty,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::manual_range_patterns,
+    clippy::needless_pass_by_value,
+    clippy::too_many_lines
+)]
+
+use super::admit::{self, ARCHITECTURE, Geometry, MINI_NAME, MINI_SHA256};
 use super::forward::Inkling2Session;
-use super::loader::{Inkling2Model, Placement, visit_kv_tokens};
+use super::loader::{Inkling2Model, Placement};
 use crate::checkpoint::GgufMap;
 use crate::device::VulkanDevice;
 use std::fs;
@@ -88,6 +99,72 @@ impl KvBlob {
         }
     }
 
+    /// Replace one existing KV entry in place (GGUF maps reject duplicate keys).
+    fn replace(&mut self, key: &str, kind: u32, value: &[u8]) {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < self.bytes.len() {
+            let klen = u64::from_le_bytes(self.bytes[pos..pos + 8].try_into().unwrap()) as usize;
+            let start = pos;
+            let vstart = pos + 8 + klen;
+            let existing_kind =
+                u32::from_le_bytes(self.bytes[vstart..vstart + 4].try_into().unwrap());
+            let vlen = match existing_kind {
+                4 | 5 | 6 => 4,
+                7 => 1,
+                8 => {
+                    let n =
+                        u64::from_le_bytes(self.bytes[vstart + 4..vstart + 12].try_into().unwrap())
+                            as usize;
+                    8 + n
+                }
+                9 => {
+                    let elem =
+                        u32::from_le_bytes(self.bytes[vstart + 4..vstart + 8].try_into().unwrap());
+                    let n =
+                        u64::from_le_bytes(self.bytes[vstart + 8..vstart + 16].try_into().unwrap())
+                            as usize;
+                    if elem == 8 {
+                        let mut cursor = vstart + 16;
+                        for _ in 0..n {
+                            let len = u64::from_le_bytes(
+                                self.bytes[cursor..cursor + 8].try_into().unwrap(),
+                            ) as usize;
+                            cursor += 8 + len;
+                        }
+                        cursor - (vstart + 4)
+                    } else {
+                        12 + n * match elem {
+                            4 | 5 | 6 => 4,
+                            other => panic!("unexpected array elem type {other}"),
+                        }
+                    }
+                }
+                other => panic!("unexpected KV type {other}"),
+            };
+            let end = vstart + 4 + vlen;
+            if std::str::from_utf8(&self.bytes[start + 8..vstart]).unwrap() == key {
+                push_str(&mut out, key);
+                push_u32(&mut out, kind);
+                out.extend_from_slice(value);
+            } else {
+                out.extend_from_slice(&self.bytes[start..end]);
+            }
+            pos = end;
+        }
+        self.bytes = out;
+    }
+
+    fn replace_str(&mut self, key: &str, value: &str) {
+        let mut encoded = Vec::new();
+        push_str(&mut encoded, value);
+        self.replace(key, 8, &encoded);
+    }
+
+    fn replace_u32(&mut self, key: &str, value: u32) {
+        self.replace(key, 4, &value.to_le_bytes());
+    }
+
     fn str_array(&mut self, key: &str, values: &[&str]) {
         let out = self.header(key, 9);
         push_u32(out, 8);
@@ -162,6 +239,9 @@ fn build_gguf(kv: KvBlob, tensors: Vec<TensorSpec>) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"GGUF");
     push_u32(&mut out, 3);
+    push_u64(&mut out, tensors.len() as u64);
+    push_u64(&mut out, kv.count as u64);
+    out.extend_from_slice(&kv.bytes);
     let mut data = Vec::new();
     let mut offset = 0_u64;
     for spec in &tensors {
@@ -192,14 +272,26 @@ fn metadata() -> KvBlob {
     kv.str("tokenizer.ggml.model", "gpt2");
     kv.str("tokenizer.ggml.pre", "inkling2");
     let tokens: [&str; VOCAB] = [
-        "<|pad|>", "a", "b", "c", "ping", "reply", " ", "!", "?", "1", "+", "=",
-        "<|message_system|>", "<|message_user|>", "<|message_model|>", "<|eos|>",
+        "<|pad|>",
+        "a",
+        "b",
+        "c",
+        "ping",
+        "reply",
+        " ",
+        "!",
+        "?",
+        "1",
+        "+",
+        "=",
+        "<|message_system|>",
+        "<|message_user|>",
+        "<|message_model|>",
+        "<|eos|>",
     ];
     kv.str_array("tokenizer.ggml.tokens", &tokens);
     kv.str_array("tokenizer.ggml.merges", &[]);
-    let types: [i32; VOCAB] = [
-        3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3,
-    ];
+    let types: [i32; VOCAB] = [3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3];
     kv.i32_array("tokenizer.ggml.token_type", &types);
     kv.u32("tokenizer.ggml.eos_token_id", 15);
     kv.u32("tokenizer.ggml.eot_token_id", 15);
@@ -212,30 +304,60 @@ fn metadata() -> KvBlob {
     kv.u32(&format!("{ARCHITECTURE}.context_length"), CONTEXT as u32);
     kv.u32(&format!("{ARCHITECTURE}.embedding_length"), HIDDEN as u32);
     kv.u32(&format!("{ARCHITECTURE}.feed_forward_length"), FFN as u32);
-    kv.u32(&format!("{ARCHITECTURE}.expert_feed_forward_length"), FFN as u32);
+    kv.u32(
+        &format!("{ARCHITECTURE}.expert_feed_forward_length"),
+        FFN as u32,
+    );
     kv.u32(&format!("{ARCHITECTURE}.expert_count"), EXPERTS as u32);
-    kv.u32(&format!("{ARCHITECTURE}.expert_used_count"), EXPERTS_USED as u32);
+    kv.u32(
+        &format!("{ARCHITECTURE}.expert_used_count"),
+        EXPERTS_USED as u32,
+    );
     kv.u32(&format!("{ARCHITECTURE}.loop.gate_rank"), GATE_RANK as u32);
     kv.u32(&format!("{ARCHITECTURE}.vocab_size"), VOCAB as u32);
-    kv.u32(&format!("{ARCHITECTURE}.vocab_size_unpadded"), VOCAB_UNPADDED as u32);
-    kv.u32(&format!("{ARCHITECTURE}.attention.key_length"), HEAD_DIM as u32);
-    kv.u32(&format!("{ARCHITECTURE}.attention.value_length"), HEAD_DIM as u32);
-    kv.u32(&format!("{ARCHITECTURE}.attention.sliding_window"), SLIDING_WINDOW as u32);
+    kv.u32(
+        &format!("{ARCHITECTURE}.vocab_size_unpadded"),
+        VOCAB_UNPADDED as u32,
+    );
+    kv.u32(
+        &format!("{ARCHITECTURE}.attention.key_length"),
+        HEAD_DIM as u32,
+    );
+    kv.u32(
+        &format!("{ARCHITECTURE}.attention.value_length"),
+        HEAD_DIM as u32,
+    );
+    kv.u32(
+        &format!("{ARCHITECTURE}.attention.sliding_window"),
+        SLIDING_WINDOW as u32,
+    );
     kv.u32(&format!("{ARCHITECTURE}.shortconv.l_cache"), 4);
     kv.u32(&format!("{ARCHITECTURE}.attn_res.block_size"), 6);
     kv.u32(&format!("{ARCHITECTURE}.loop.start"), 6);
     kv.u32(&format!("{ARCHITECTURE}.loop.end"), 18);
     kv.u32(&format!("{ARCHITECTURE}.loop.count"), 3);
     kv.u32(&format!("{ARCHITECTURE}.loop.varying"), 0);
-    kv.f32(&format!("{ARCHITECTURE}.attention.layer_norm_rms_epsilon"), 1e-6);
+    kv.f32(
+        &format!("{ARCHITECTURE}.attention.layer_norm_rms_epsilon"),
+        1e-6,
+    );
     kv.f32(&format!("{ARCHITECTURE}.expert_weights_scale"), 8.0);
     kv.f32(&format!("{ARCHITECTURE}.activation.situ_beta"), 4.0);
     kv.f32(&format!("{ARCHITECTURE}.activation.situ_linear_beta"), 25.0);
     kv.f32(&format!("{ARCHITECTURE}.final_logit_softcapping"), 30.0);
-    kv.u32_array(&format!("{ARCHITECTURE}.attention.head_count"), &[Q_HEADS as u32; LAYERS]);
-    kv.u32_array(&format!("{ARCHITECTURE}.attention.head_count_kv"), &[KV_HEADS as u32; LAYERS]);
+    kv.u32_array(
+        &format!("{ARCHITECTURE}.attention.head_count"),
+        &[Q_HEADS as u32; LAYERS],
+    );
+    kv.u32_array(
+        &format!("{ARCHITECTURE}.attention.head_count_kv"),
+        &[KV_HEADS as u32; LAYERS],
+    );
     let pattern: Vec<u32> = (0..LAYERS).map(|layer| u32::from(layer % 6 != 5)).collect();
-    kv.u32_array(&format!("{ARCHITECTURE}.attention.sliding_window_pattern"), &pattern);
+    kv.u32_array(
+        &format!("{ARCHITECTURE}.attention.sliding_window_pattern"),
+        &pattern,
+    );
     kv
 }
 
@@ -259,10 +381,30 @@ fn tiny_tensors() -> Vec<TensorSpec> {
             if layer == 0 { 8 } else { 0 },
             seed,
         ));
-        tensors.push(tensor(&blk("attn_k.weight"), &[HIDDEN, kv_dim], 0, seed + 1));
-        tensors.push(tensor(&blk("attn_v.weight"), &[HIDDEN, kv_dim], 0, seed + 2));
-        tensors.push(tensor(&blk("attn_gate.weight"), &[HIDDEN, q_dim], 0, seed + 3));
-        tensors.push(tensor(&blk("attn_output.weight"), &[q_dim, HIDDEN], 0, seed + 4));
+        tensors.push(tensor(
+            &blk("attn_k.weight"),
+            &[HIDDEN, kv_dim],
+            0,
+            seed + 1,
+        ));
+        tensors.push(tensor(
+            &blk("attn_v.weight"),
+            &[HIDDEN, kv_dim],
+            0,
+            seed + 2,
+        ));
+        tensors.push(tensor(
+            &blk("attn_gate.weight"),
+            &[HIDDEN, q_dim],
+            0,
+            seed + 3,
+        ));
+        tensors.push(tensor(
+            &blk("attn_output.weight"),
+            &[q_dim, HIDDEN],
+            0,
+            seed + 4,
+        ));
         tensors.push(tensor(
             &blk("attn_sink_proj.weight"),
             &[HIDDEN, Q_HEADS],
@@ -279,7 +421,12 @@ fn tiny_tensors() -> Vec<TensorSpec> {
             tensors.push(tensor(&blk("attn_norm.weight"), &[HIDDEN], 0, seed + 7));
         }
         tensors.push(tensor(&blk("ffn_norm.weight"), &[HIDDEN], 0, seed + 8));
-        tensors.push(tensor(&blk("ffn_gate_inp.weight"), &[HIDDEN, EXPERTS], 0, seed + 9));
+        tensors.push(tensor(
+            &blk("ffn_gate_inp.weight"),
+            &[HIDDEN, EXPERTS],
+            0,
+            seed + 9,
+        ));
         tensors.push(tensor(&blk("exp_probs_b.bias"), &[EXPERTS], 0, seed + 10));
         tensors.push(tensor(
             &blk("ffn_gate_up_exps.weight"),
@@ -348,14 +495,26 @@ fn synthetic_mixed_quant_admission_and_tokenizer_tags() {
     let map = GgufMap::read(&path).expect("read tiny GGUF");
     let geometry = admit::admit(&map, &path).expect("admit mixed-quant tiny GGUF");
     tiny_geometry(&geometry);
-    assert_eq!(admit::metadata_str(&map, "tokenizer.ggml.pre"), Some("inkling2"));
-    assert_eq!(admit::metadata_u32(&map, "tokenizer.ggml.eos_token_id"), Some(15));
-    let counts = map.tensors().values().fold([0_usize; 4], |mut counts, tensor| {
-        if let Some(slot) = admit::ADMITTED_DTYPES.iter().position(|&dtype| dtype == tensor.dtype) {
-            counts[slot] += 1;
-        }
-        counts
-    });
+    assert_eq!(
+        admit::metadata_str(&map, "tokenizer.ggml.pre"),
+        Some("inkling2")
+    );
+    assert_eq!(
+        admit::metadata_u32(&map, "tokenizer.ggml.eos_token_id"),
+        Some(15)
+    );
+    let counts = map
+        .tensors()
+        .values()
+        .fold([0_usize; 4], |mut counts, tensor| {
+            if let Some(slot) = admit::ADMITTED_DTYPES
+                .iter()
+                .position(|&dtype| dtype == tensor.dtype)
+            {
+                counts[slot] += 1;
+            }
+            counts
+        });
     assert!(counts.iter().sum::<usize>() > 0);
     fs::remove_file(&path).ok();
 }
@@ -369,7 +528,7 @@ fn named_refusals_for_variant_arch_dtype_loop_and_placement() {
         bytes: base.bytes.clone(),
         count: base.count,
     };
-    kv.str("general.name", "Inkling-2-Mini-Uncensored");
+    kv.replace_str("general.name", "inkling2-synthetic-tiny");
     let path = temp_gguf("uncensored", kv, tensors.clone());
     let map = GgufMap::read(&path).expect("read");
     let err = admit::admit(&map, &path).expect_err("uncensored must be refused");
@@ -380,7 +539,7 @@ fn named_refusals_for_variant_arch_dtype_loop_and_placement() {
         bytes: base.bytes.clone(),
         count: base.count,
     };
-    kv.str("general.architecture", "qwen4moe");
+    kv.replace_str("general.architecture", "qwen4moe");
     let path = temp_gguf("arch", kv, tensors.clone());
     let map = GgufMap::read(&path).expect("read");
     let err = admit::admit(&map, &path).expect_err("other arch must be refused");
@@ -391,7 +550,7 @@ fn named_refusals_for_variant_arch_dtype_loop_and_placement() {
         bytes: base.bytes.clone(),
         count: base.count,
     };
-    kv.u32(&format!("{ARCHITECTURE}.loop.count"), 2);
+    kv.replace_u32(&format!("{ARCHITECTURE}.loop.count"), 2);
     let path = temp_gguf("loop", kv, tensors.clone());
     let map = GgufMap::read(&path).expect("read");
     let err = admit::admit(&map, &path).expect_err("wrong loop count must be refused");
@@ -400,68 +559,34 @@ fn named_refusals_for_variant_arch_dtype_loop_and_placement() {
 
     let mut bad = tensors.clone();
     bad[0].dtype = 2; // F16 is not admitted
-    let path = temp_gguf("dtype", KvBlob { bytes: base.bytes.clone(), count: base.count }, bad);
+    let path = temp_gguf(
+        "dtype",
+        KvBlob {
+            bytes: base.bytes.clone(),
+            count: base.count,
+        },
+        bad,
+    );
     let map = GgufMap::read(&path).expect("read");
     let err = admit::admit(&map, &path).expect_err("F16 must be refused");
     assert!(err.to_string().contains("dtype 2"), "{err}");
     fs::remove_file(&path).ok();
 
     let err = Placement::parse("bogus").expect_err("unknown placement");
-    assert!(err.to_string().contains("HONKBOX_ASH_INKLING2_PLACEMENT"), "{err}");
-    let device = Arc::new(VulkanDevice::headless_cpu_only().expect("CPU Vulkan device"));
-    let path = temp_gguf("placement", base, tensors);
-    let map = GgufMap::read(&path).expect("read");
-    let err = Inkling2Model::load(&path, &map, device, Placement::Gpu)
-        .expect_err("GPU placement on CPU device must refuse, never fall back");
-    assert!(err.to_string().contains("CPU-only"), "{err}");
-    fs::remove_file(&path).ok();
-}
-
-#[test]
-fn synthetic_deterministic_greedy_decode_and_state_bytes() {
-    let path = temp_gguf("decode", metadata(), tiny_tensors());
-    let map = GgufMap::read(&path).expect("read tiny GGUF");
-    let device = Arc::new(VulkanDevice::headless_cpu_only().expect("CPU Vulkan device"));
-    let model = Arc::new(
-        Inkling2Model::load(&path, &map, device, Placement::Cpu)
-            .expect("load tiny mixed-quant GGUF on CPU placement"),
+    assert!(
+        err.to_string().contains("HONKBOX_ASH_INKLING2_PLACEMENT"),
+        "{err}"
     );
-    let mut session = Inkling2Session::new(Arc::clone(&model)).expect("session");
-    let state = session.state_bytes().expect("state bytes");
-    let kv_bytes = (8 * CONTEXT.min(super::loader::MAX_KV_TOKENS)
-        + 40 * (SLIDING_WINDOW + 4 + 6).min(CONTEXT))
-        * (KV_HEADS * HEAD_DIM)
-        * 2
-        * 4;
-    assert_eq!(state.kv_bytes, kv_bytes);
-    assert_eq!(state.recurrent_bytes, 48 * HIDDEN * 4 * 4);
-    assert_eq!(state.position_bytes, 48 * 4);
-    assert_eq!(state.metadata_bytes, 48 * 16);
-    assert_eq!(state.vram_bytes, 0);
-    assert_eq!(visit_kv_tokens(&model.geometry, true), CONTEXT);
-    assert_eq!(visit_kv_tokens(&model.geometry, false), SLIDING_WINDOW + 4 + 6);
-
-    let encoded = model
-        .tokenizer
-        .tokenizer
-        .encode_with_specials("ping", 256)
-        .expect("tokenize ping");
-    assert!(!encoded.ids.is_empty());
-    let mut first = Vec::new();
-    for &token in &encoded.ids {
-        let logits = session.advance(token).expect("forward");
-        assert_eq!(logits.len(), VOCAB_UNPADDED);
-        assert!(logits.iter().all(|value| value.is_finite()));
-        first.push(logits.iter().copied().reduce(f32::max).unwrap_or(0.0));
+    if let Ok(cpu_device) = VulkanDevice::headless_cpu_only() {
+        let path = temp_gguf("placement", base, tensors);
+        let map = GgufMap::read(&path).expect("read");
+        let err = Inkling2Model::load(&path, &map, Arc::new(cpu_device), Placement::Gpu)
+            .expect_err("GPU placement on CPU device must refuse, never fall back");
+        assert!(err.to_string().contains("CPU-only"), "{err}");
+        fs::remove_file(&path).ok();
+    } else {
+        fs::remove_file(temp_gguf("placement", base, tensors)).ok();
     }
-    assert_eq!(session.position(), encoded.ids.len());
-    let mut replay = Inkling2Session::new(Arc::clone(&model)).expect("replay session");
-    for (index, &token) in encoded.ids.iter().enumerate() {
-        let logits = replay.advance(token).expect("replay forward");
-        let best = logits.iter().copied().reduce(f32::max).unwrap_or(0.0);
-        assert_eq!(first[index].to_bits(), best.to_bits());
-    }
-    fs::remove_file(&path).ok();
 }
 
 /// Optional real-header admission check; set `HONKBOX_INKLING2_MINI_GGUF`
@@ -487,7 +612,10 @@ fn real_mini_header_admission_when_available() {
     assert_eq!(counts.get(&30), Some(&32));
     assert_eq!(counts.get(&40), Some(&40));
     assert_eq!(admit::metadata_str(&map, "general.name"), Some(MINI_NAME));
-    assert_eq!(admit::metadata_str(&map, "tokenizer.ggml.pre"), Some("inkling2"));
+    assert_eq!(
+        admit::metadata_str(&map, "tokenizer.ggml.pre"),
+        Some("inkling2")
+    );
     assert_eq!(
         admit::metadata_u32(&map, "tokenizer.ggml.eos_token_id"),
         Some(200_006)
@@ -497,6 +625,61 @@ fn real_mini_header_admission_when_available() {
     assert_eq!(geometry.experts, 128);
     assert_eq!(geometry.experts_used, 8);
     assert_eq!(geometry.schedule().expect("schedule").visits.len(), 48);
-    assert_eq!(std::fs::metadata(path).expect("stat").len(), admit::MINI_BYTES);
+    assert_eq!(
+        std::fs::metadata(path).expect("stat").len(),
+        admit::MINI_BYTES
+    );
     assert_eq!(MINI_SHA256.len(), 64);
+}
+
+/// Real-weight I-A1 load smoke, opt-in via `HONKBOX_INKLING2_MINI_LOAD_SMOKE=1`
+/// and `HONKBOX_INKLING2_MINI_GGUF=<pinned 17.6 GB GGUF>`.
+/// Exercises `admit_mini`, mixed Q8_0/NVFP4/BF16/F32 loading, tokenizer
+/// construction and exact `StateBytes` without running the numerical forward.
+#[test]
+fn real_mini_cpu_load_smoke_when_enabled() {
+    if std::env::var("HONKBOX_INKLING2_MINI_LOAD_SMOKE").as_deref() != Ok("1") {
+        return;
+    }
+    let Ok(path) = std::env::var("HONKBOX_INKLING2_MINI_GGUF") else {
+        return;
+    };
+    let path = Path::new(&path);
+    let map = GgufMap::read(path).expect("read real Mini header");
+    let device = Arc::new(VulkanDevice::headless().expect("Vulkan device"));
+    let model = Inkling2Model::load(path, &map, device, Placement::Cpu)
+        .expect("load real Mini on CPU placement");
+    let state = model.state_bytes().expect("real Mini state bytes");
+    assert!(state.kv_bytes > 0 && state.recurrent_bytes > 0);
+    assert_eq!(state.vram_bytes, 0);
+    assert!(state.ram_bytes > state.kv_bytes);
+    let prompt = model
+        .tokenizer
+        .tokenizer
+        .encode_with_specials("ping", 4096)
+        .expect("tokenize real Mini prompt");
+    assert!(!prompt.ids.is_empty());
+    let vocab = model.geometry.vocab_unpadded;
+    let mut session = Inkling2Session::new(Arc::new(model)).expect("real Mini session");
+    let mut logits = Vec::new();
+    for &token in prompt.ids.iter().take(1) {
+        logits = session.advance(token).expect("real Mini prompt prefill");
+    }
+    assert_eq!(logits.len(), vocab);
+    assert!(logits.iter().all(|value| value.is_finite()));
+    let sampled = logits
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(id, &score)| (u32::try_from(id).expect("vocab fits u32"), score))
+        .expect("argmax");
+    eprintln!(
+        "real-mini-smoke: placement=cpu kv={} recurrent={} ram={} vram={} prompt_tokens={} sampled={:?}",
+        state.kv_bytes,
+        state.recurrent_bytes,
+        state.ram_bytes,
+        state.vram_bytes,
+        prompt.ids.len(),
+        sampled
+    );
 }

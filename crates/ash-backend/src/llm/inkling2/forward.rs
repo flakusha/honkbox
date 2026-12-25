@@ -8,7 +8,9 @@
 //! from metadata but not evaluated in this I-A1 reference forward; see
 //! `.tmp/intercom/FIXED-step4-i-a1-inkling2-mini-2026-12-25.md`.
 
-use super::loader::{Inkling2Model, Inkling2StateBytes, ResidentWeight, WeightSource, visit_kv_tokens};
+use super::loader::{
+    Inkling2Model, Inkling2StateBytes, ResidentWeight, WeightSource, visit_kv_tokens,
+};
 use crate::inkling2::{Schedule, Visit};
 use crate::matmul::MatMul;
 use honkbox_llm_worker::LlmError;
@@ -31,6 +33,7 @@ fn softmax(values: &[f32]) -> Vec<f32> {
     exps.iter().map(|&value| value / sum).collect()
 }
 
+#[allow(clippy::cast_precision_loss)] // model dimensions are <= 4096, exact in f32
 fn rmsnorm(values: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
     let sum: f32 = values.iter().map(|&value| value * value).sum();
     let scale = 1.0 / (sum / values.len() as f32 + eps).sqrt();
@@ -125,28 +128,32 @@ impl Inkling2Session {
     /// [`LlmError::Context`] past the admitted context, or named
     /// [`LlmError::Decode`] on any weight/read/dispatch failure.
     pub fn advance(&mut self, token: u32) -> Result<Vec<f32>, LlmError> {
-        let geometry = &self.model.geometry;
-        if self.position >= geometry.context {
+        let context = self.model.geometry.context;
+        let eps = self.model.geometry.eps;
+        let vocab_unpadded = self.model.geometry.vocab_unpadded;
+        let cap = self.model.geometry.final_logit_softcapping;
+        if self.position >= context {
             return Err(LlmError::Context(format!(
-                "ash-llm inkling2: context {} tokens exhausted",
-                geometry.context
+                "ash-llm inkling2: context {context} tokens exhausted"
             )));
         }
         let mut x = self.embed(token)?;
-        x = rmsnorm(&x, &self.model.globals().token_embd_norm, geometry.eps);
+        x = rmsnorm(&x, &self.model.globals().token_embd_norm, eps);
         for index in 0..self.schedule.visits.len() {
             let visit = self.schedule.visits[index];
             x = self.visit(visit, index, &x)?;
         }
-        let mut out = rmsnorm(&x, &self.model.globals().output_norm, geometry.eps);
+        let mut out = rmsnorm(&x, &self.model.globals().output_norm, eps);
         for (value, query) in out.iter_mut().zip(&self.model.globals().output_res_query) {
             *value += *query;
         }
         let logits = matvec(self.model.matmul(), &self.model.globals().output, &out)?;
-        let logits = &logits[..geometry.vocab_unpadded];
-        let cap = geometry.final_logit_softcapping;
+        let logits = &logits[..vocab_unpadded];
         let logits: Vec<f32> = if cap > 0.0 {
-            logits.iter().map(|&value| cap * (value / cap).tanh()).collect()
+            logits
+                .iter()
+                .map(|&value| cap * (value / cap).tanh())
+                .collect()
         } else {
             logits.to_vec()
         };
@@ -175,42 +182,43 @@ impl Inkling2Session {
         }
     }
 
+    #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
     fn visit(&mut self, visit: Visit, index: usize, x: &[f32]) -> Result<Vec<f32>, LlmError> {
         let geometry = &self.model.geometry;
         let layer = &self.model.layers()[visit.layer];
         let matmul = self.model.matmul();
         let norm = layer.attn_norm.as_deref().unwrap_or(&layer.ffn_norm);
-        let h = rmsnorm(x, norm, geometry.eps);
-        let q = matvec(matmul, &layer.attn_q, &h)?;
-        let k = matvec(matmul, &layer.attn_k, &h)?;
-        let v = matvec(matmul, &layer.attn_v, &h)?;
-        let gate = matvec(matmul, &layer.attn_gate, &h)?;
-        let sinks = matvec(matmul, &layer.attn_sink_proj, &h)?;
+        let normed = rmsnorm(x, norm, geometry.eps);
+        let query = matvec(matmul, &layer.attn_q, &normed)?;
+        let key = matvec(matmul, &layer.attn_k, &normed)?;
+        let value = matvec(matmul, &layer.attn_v, &normed)?;
+        let gate = matvec(matmul, &layer.attn_gate, &normed)?;
+        let sinks = matvec(matmul, &layer.attn_sink_proj, &normed)?;
 
         let dim = geometry.head_dim;
         let kv_dim = geometry.kv_dim();
         let group = geometry.q_heads / geometry.kv_heads;
         let capacity = visit_kv_tokens(geometry, visit.global);
-        let valid = push_kv(&mut self.kv[index], &k, &v, kv_dim, capacity, self.position);
+        let valid = push_kv(
+            &mut self.kv[index],
+            &key,
+            &value,
+            kv_dim,
+            capacity,
+            self.position,
+        );
         let (kv_k, kv_v) = &self.kv[index];
 
         let scale = 1.0 / (dim as f32).sqrt();
         let mut attn = vec![0.0; geometry.q_dim()];
         for head in 0..geometry.q_heads {
             let kv_head = head / group;
-            let q_head = &q[head * dim..(head + 1) * dim];
+            let q_head = &query[head * dim..(head + 1) * dim];
             let mut scores = Vec::with_capacity(valid + 1);
             for token in 0..valid {
                 let key =
                     &kv_k[token * kv_dim + kv_head * dim..token * kv_dim + (kv_head + 1) * dim];
-                scores.push(
-                    q_head
-                        .iter()
-                        .zip(key)
-                        .map(|(&a, &b)| a * b)
-                        .sum::<f32>()
-                        * scale,
-                );
+                scores.push(q_head.iter().zip(key).map(|(&a, &b)| a * b).sum::<f32>() * scale);
             }
             scores.push(-sinks[head]);
             let probs = softmax(&scores);
@@ -232,26 +240,26 @@ impl Inkling2Session {
         let mut residual: Vec<f32> = x.iter().zip(&attn_out).map(|(&a, &b)| a + b).collect();
 
         // Core loop control gate mixes the previous pass's message into this visit.
-        if visit.pass.is_some() {
-            if let Some(controls) = &layer.controls {
-                let message = self.recurrent[index].clone();
-                let mut joined = Vec::with_capacity(2 * geometry.hidden);
-                joined.extend_from_slice(&residual);
-                joined.extend_from_slice(&message);
-                let control_gate = matvec(matmul, &controls.down[3], &joined)?;
-                let gain = matvec(matmul, &controls.gain[3], &control_gate)?;
-                let forget = matvec(matmul, &controls.forget[3], &control_gate)?;
-                let cur = residual.clone();
-                for (((out, &before), &msg), (&g, &f)) in residual
-                    .iter_mut()
-                    .zip(&cur)
-                    .zip(&message)
-                    .zip(gain.iter().zip(&forget))
-                {
-                    *out = (1.0 - f.tanh()) * before + g.tanh() * msg;
-                }
-                self.recurrent[index].copy_from_slice(&residual);
+        if visit.pass.is_some()
+            && let Some(controls) = &layer.controls
+        {
+            let message = self.recurrent[index].clone();
+            let mut joined = Vec::with_capacity(2 * geometry.hidden);
+            joined.extend_from_slice(&residual);
+            joined.extend_from_slice(&message);
+            let control_gate = matvec(matmul, &controls.down[3], &joined)?;
+            let gain = matvec(matmul, &controls.gain[3], &control_gate)?;
+            let forget = matvec(matmul, &controls.forget[3], &control_gate)?;
+            let cur = residual.clone();
+            for (((out, &before), &msg), (&g, &f)) in residual
+                .iter_mut()
+                .zip(&cur)
+                .zip(&message)
+                .zip(gain.iter().zip(&forget))
+            {
+                *out = (1.0 - f.tanh()) * before + g.tanh() * msg;
             }
+            self.recurrent[index].copy_from_slice(&residual);
         }
 
         // Sigmoid top-k MoE with the exact vendor SiTU activation.
@@ -261,9 +269,7 @@ impl Inkling2Session {
             .iter()
             .zip(&layer.exp_probs_b)
             .enumerate()
-            .map(|(expert, (&score, &bias))| {
-                (expert, sigmoid(score * geometry.route_scale + bias))
-            })
+            .map(|(expert, (&score, &bias))| (expert, sigmoid(score * geometry.route_scale + bias)))
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         let selected = &scored[..geometry.experts_used];

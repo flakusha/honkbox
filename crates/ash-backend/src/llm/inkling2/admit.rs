@@ -7,10 +7,7 @@
 //! [`LlmError::Load`]. No weights are materialized here.
 
 use crate::checkpoint::{GgufMap, GgufTensor, GgufValue};
-use crate::inkling2::{
-    self, CORE_END, CORE_PASSES, CORE_START, GLOBAL_LAYERS, HEAD_DIM, KV_HEADS, LAYER_COUNT,
-    LOCAL_WINDOW, Q_HEADS,
-};
+use crate::inkling2::{self, CORE_END, CORE_PASSES, CORE_START, GLOBAL_LAYERS, LAYER_COUNT};
 use honkbox_llm_worker::LlmError;
 use std::path::Path;
 
@@ -35,7 +32,7 @@ pub const ADMITTED_DTYPES: [u32; 4] = [
 ];
 
 /// Metadata-derived geometry of one admitted `inkling2_loop` checkpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Geometry {
     pub hidden: usize,
     pub ffn: usize,
@@ -108,7 +105,10 @@ fn variant_of_name(name: &str) -> &'static str {
 fn string(map: &GgufMap, path: &Path, key: &str) -> Result<String, LlmError> {
     match map.get_metadata(key) {
         Some(GgufValue::String(value)) => Ok(value.clone()),
-        Some(_) => Err(load_error(path, format!("metadata '{key}' must be a string"))),
+        Some(_) => Err(load_error(
+            path,
+            format!("metadata '{key}' must be a string"),
+        )),
         None => Err(load_error(path, format!("metadata '{key}' missing"))),
     }
 }
@@ -119,9 +119,14 @@ fn uint(map: &GgufMap, path: &Path, field: &str) -> Result<usize, LlmError> {
         Some(GgufValue::Uint32(value)) => Ok(*value as usize),
         Some(GgufValue::Uint64(value)) => usize::try_from(*value)
             .map_err(|_| load_error(path, format!("metadata '{key}' exceeds usize"))),
+        Some(GgufValue::Int32(value)) => usize::try_from(*value)
+            .map_err(|_| load_error(path, format!("metadata '{key}' must be non-negative"))),
+        Some(GgufValue::Int64(value)) => usize::try_from(*value)
+            .map_err(|_| load_error(path, format!("metadata '{key}' must be non-negative"))),
+        Some(GgufValue::Bool(flag)) => Ok(usize::from(*flag)),
         Some(_) => Err(load_error(
             path,
-            format!("metadata '{key}' must be an unsigned integer"),
+            format!("metadata '{key}' must be an integer or bool"),
         )),
         None => Err(load_error(path, format!("metadata '{key}' missing"))),
     }
@@ -142,13 +147,16 @@ fn float(map: &GgufMap, path: &Path, field: &str) -> Result<f32, LlmError> {
 fn u32_array(map: &GgufMap, path: &Path, field: &str) -> Result<Vec<u32>, LlmError> {
     let key = format!("{ARCHITECTURE}.{field}");
     let Some(GgufValue::Array {
-        elem_type: crate::checkpoint::GgufType::Uint32,
+        elem_type:
+            crate::checkpoint::GgufType::Uint32
+            | crate::checkpoint::GgufType::Int32
+            | crate::checkpoint::GgufType::Bool,
         ..
     }) = map.get_metadata(&key)
     else {
         return Err(load_error(
             path,
-            format!("metadata '{key}' must be a uint32 array"),
+            format!("metadata '{key}' must be a uint32, int32 or bool array"),
         ));
     };
     let values = map
@@ -159,9 +167,12 @@ fn u32_array(map: &GgufMap, path: &Path, field: &str) -> Result<Vec<u32>, LlmErr
         .into_iter()
         .map(|value| match value {
             GgufValue::Uint32(number) => Ok(number),
+            GgufValue::Int32(number) => u32::try_from(number)
+                .map_err(|_| load_error(path, format!("metadata '{key}' holds a negative int32"))),
+            GgufValue::Bool(flag) => Ok(u32::from(flag)),
             _ => Err(load_error(
                 path,
-                format!("metadata '{key}' holds a non-uint32"),
+                format!("metadata '{key}' holds an unsupported element"),
             )),
         })
         .collect()
@@ -217,6 +228,7 @@ fn check_dtypes(map: &GgufMap, path: &Path) -> Result<(), LlmError> {
 ///
 /// [`LlmError::Load`] naming the first refused architecture, variant, dtype,
 /// metadata field or tensor shape.
+#[allow(clippy::too_many_lines)] // flat, named rejection of each pinned Mini header field
 pub fn admit(map: &GgufMap, path: &Path) -> Result<Geometry, LlmError> {
     if map.architecture() != ARCHITECTURE {
         return Err(load_error(
@@ -290,7 +302,7 @@ pub fn admit(map: &GgufMap, path: &Path) -> Result<Geometry, LlmError> {
             ));
         }
     }
-    let global_layers: [usize; 4] = globals.try_into().map_err(|_| {
+    let global_layers: [usize; 4] = globals.as_slice().try_into().map_err(|_| {
         load_error(
             path,
             format!("global attention layers {globals:?} must be {GLOBAL_LAYERS:?}"),
@@ -431,8 +443,16 @@ pub fn admit_mini(map: &GgufMap, path: &Path) -> Result<Geometry, LlmError> {
         ("feed_forward_length", geometry.ffn, 1152),
         ("expert_feed_forward_length", geometry.expert_ffn, 1152),
         ("attention.head_count", geometry.q_heads, inkling2::Q_HEADS),
-        ("attention.head_count_kv", geometry.kv_heads, inkling2::KV_HEADS),
-        ("attention.key_length", geometry.head_dim, inkling2::HEAD_DIM),
+        (
+            "attention.head_count_kv",
+            geometry.kv_heads,
+            inkling2::KV_HEADS,
+        ),
+        (
+            "attention.key_length",
+            geometry.head_dim,
+            inkling2::HEAD_DIM,
+        ),
         ("expert_count", geometry.experts, 128),
         ("expert_used_count", geometry.experts_used, 8),
         ("loop.gate_rank", geometry.gate_rank, 64),
@@ -464,8 +484,16 @@ pub fn admit_mini(map: &GgufMap, path: &Path) -> Result<Geometry, LlmError> {
     let optional = [
         ("expert_weights_scale", geometry.route_scale, 8.0_f32),
         ("activation.situ_beta", geometry.situ_beta, 4.0_f32),
-        ("activation.situ_linear_beta", geometry.situ_linear_beta, 25.0_f32),
-        ("final_logit_softcapping", geometry.final_logit_softcapping, 30.0_f32),
+        (
+            "activation.situ_linear_beta",
+            geometry.situ_linear_beta,
+            25.0_f32,
+        ),
+        (
+            "final_logit_softcapping",
+            geometry.final_logit_softcapping,
+            30.0_f32,
+        ),
     ];
     for (field, got, want) in optional {
         if (got - want).abs() > f32::EPSILON * want.abs().max(1.0) {
@@ -489,7 +517,7 @@ pub fn metadata_u32(map: &GgufMap, key: &str) -> Option<u32> {
 
 /// Optional metadata string, used by tests to assert tokenizer tags.
 #[must_use]
-pub fn metadata_str(map: &GgufMap, key: &str) -> Option<&str> {
+pub fn metadata_str<'a>(map: &'a GgufMap, key: &str) -> Option<&'a str> {
     match map.get_metadata(key) {
         Some(GgufValue::String(value)) => Some(value.as_str()),
         _ => None,

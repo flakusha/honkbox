@@ -10,7 +10,7 @@
 
 use super::admit::{self, Geometry};
 use crate::checkpoint::{
-    SparseRows, decode_gguf_row, decode_gguf_tensor, row_block, GgufMap, GgufValue,
+    GgufMap, GgufValue, SparseRows, decode_gguf_row, decode_gguf_tensor, row_block,
 };
 use crate::device::{DeviceType, VulkanDevice};
 use crate::llm::qwen35::loader::{MERGES_KEY, TOKEN_TYPE_KEY, TOKENS_KEY};
@@ -18,8 +18,7 @@ use crate::matmul::{MatMul, PreparedMatMul};
 use crate::tokenizer::{
     BpeAsset, PreTokenizer, SpecialTokenMeta, TokenType, Tokenizer, TokenizerMetadata,
 };
-use honkbox_llm_worker::LlmError;
-use std::io;
+use honkbox_llm_worker::{ChatMessage, LlmError, Role};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,7 +32,10 @@ fn load_error(path: &Path, detail: impl std::fmt::Display) -> LlmError {
 }
 
 fn vk_error(path: &Path, detail: impl std::fmt::Display) -> LlmError {
-    LlmError::Load(format!("ash-llm {}: Vulkan error: {detail}", path.display()))
+    LlmError::Load(format!(
+        "ash-llm {}: Vulkan error: {detail}",
+        path.display()
+    ))
 }
 
 /// Explicit weight placement; no implicit fallback is performed.
@@ -118,7 +120,7 @@ impl std::fmt::Debug for ResidentWeight {
             .field("cols", &self.cols)
             .field("device_resident", &self.prepared.is_some())
             .field("bytes", &self.host_bytes())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -194,15 +196,17 @@ fn read_weight(
         )
     };
     let prepared = if resident {
-        Some(match &source {
-            WeightSource::F32(values) => {
-                PreparedMatMul::resident(Arc::clone(device), values, inner, cols)
+        Some(
+            match &source {
+                WeightSource::F32(values) => {
+                    PreparedMatMul::resident(Arc::clone(device), values, inner, cols)
+                }
+                WeightSource::Q8(payload) => {
+                    PreparedMatMul::resident_q8_0(Arc::clone(device), payload, inner, cols)
+                }
             }
-            WeightSource::Q8(payload) => {
-                PreparedMatMul::resident_q8_0(Arc::clone(device), payload, inner, cols)
-            }
-        }
-        .map_err(|error| vk_error(path, format!("prepare '{name}': {error}")))?)
+            .map_err(|error| vk_error(path, format!("prepare '{name}': {error}")))?,
+        )
     } else {
         None
     };
@@ -227,7 +231,12 @@ pub struct ExpertPair {
 }
 
 impl ExpertPair {
-    fn open(path: &Path, map: &GgufMap, layer: usize, geometry: &Geometry) -> Result<Self, LlmError> {
+    fn open(
+        path: &Path,
+        map: &GgufMap,
+        layer: usize,
+        geometry: &Geometry,
+    ) -> Result<Self, LlmError> {
         let blk = |role: &str| format!("blk.{layer}.{role}");
         let gate_up_name = blk("ffn_gate_up_exps.weight");
         let down_name = blk("ffn_down_exps.weight");
@@ -240,30 +249,40 @@ impl ExpertPair {
         let (gu_vals, gu_bytes) = row_block(gate_up_tensor.dtype).ok_or_else(|| {
             load_error(
                 path,
-                format!("tensor '{gate_up_name}' dtype {} has no row decoder", gate_up_tensor.dtype),
+                format!(
+                    "tensor '{gate_up_name}' dtype {} has no row decoder",
+                    gate_up_tensor.dtype
+                ),
             )
         })?;
         let (d_vals, d_bytes) = row_block(down_tensor.dtype).ok_or_else(|| {
             load_error(
                 path,
-                format!("tensor '{down_name}' dtype {} has no row decoder", down_tensor.dtype),
+                format!(
+                    "tensor '{down_name}' dtype {} has no row decoder",
+                    down_tensor.dtype
+                ),
             )
         })?;
         let hidden = geometry.hidden;
         let ffn = geometry.expert_ffn;
         if !hidden.is_multiple_of(gu_vals)
-            || !hidden.is_multiple_of(d_vals)
-            || ffn % gu_vals != 0
-            || ffn % d_vals != 0
+            || !ffn.is_multiple_of(gu_vals)
+            || !ffn.is_multiple_of(d_vals)
         {
             return Err(load_error(
                 path,
                 format!("blk.{layer} expert rows are not aligned to NVFP4/quant blocks"),
             ));
         }
-        let gate_up = SparseRows::open(path, map, &gate_up_name, (hidden / gu_vals) * gu_bytes)
-            .map_err(|error| load_error(path, format!("open '{gate_up_name}': {error}")))?;
-        let down = SparseRows::open(path, map, &down_name, (hidden / d_vals) * d_bytes)
+        let gate_up = SparseRows::open(
+            path,
+            map,
+            &gate_up_name,
+            ((hidden / gu_vals) * gu_bytes) as u64,
+        )
+        .map_err(|error| load_error(path, format!("open '{gate_up_name}': {error}")))?;
+        let down = SparseRows::open(path, map, &down_name, ((ffn / d_vals) * d_bytes) as u64)
             .map_err(|error| load_error(path, format!("open '{down_name}': {error}")))?;
         Ok(Self {
             gate_up,
@@ -276,7 +295,7 @@ impl ExpertPair {
         })
     }
 
-    /// Read one expert's weights, transposed to `[hidden, 2*ffn]` (gate_up)
+    /// Read one expert's weights as `[hidden, 2*ffn]` (gate_up, transposed)
     /// and `[ffn, hidden]` (down) row-major f32 for [`MatMul`].
     pub fn read(&self, expert: usize) -> Result<(Vec<f32>, Vec<f32>), LlmError> {
         if expert >= self.experts {
@@ -300,14 +319,24 @@ impl ExpertPair {
         let gu_rows = 2 * self.ffn;
         let d_rows = self.hidden;
         let gu_row_bytes = (self.hidden / gu_vals) * gu_bytes;
-        let d_row_bytes = (self.hidden / d_vals) * d_bytes;
+        let d_row_bytes = (self.ffn / d_vals) * d_bytes;
         let mut staging = vec![0_u8; gu_rows * gu_row_bytes + d_rows * d_row_bytes];
         self.gate_up
-            .read_range(expert as u64 * gu_rows as u64, &mut staging[..gu_rows * gu_row_bytes])
-            .map_err(|error| LlmError::Load(format!("ash-llm inkling2 gate_up expert {expert}: {error}")))?;
+            .read_range(
+                expert as u64 * gu_rows as u64,
+                &mut staging[..gu_rows * gu_row_bytes],
+            )
+            .map_err(|error| {
+                LlmError::Load(format!("ash-llm inkling2 gate_up expert {expert}: {error}"))
+            })?;
         self.down
-            .read_range(expert as u64 * d_rows as u64, &mut staging[gu_rows * gu_row_bytes..])
-            .map_err(|error| LlmError::Load(format!("ash-llm inkling2 down expert {expert}: {error}")))?;
+            .read_range(
+                expert as u64 * d_rows as u64,
+                &mut staging[gu_rows * gu_row_bytes..],
+            )
+            .map_err(|error| {
+                LlmError::Load(format!("ash-llm inkling2 down expert {expert}: {error}"))
+            })?;
 
         let mut gate_up = vec![0.0; self.hidden * gu_rows];
         let mut row = vec![0.0; self.hidden];
@@ -315,20 +344,25 @@ impl ExpertPair {
             .chunks_exact(gu_row_bytes)
             .enumerate()
         {
-            decode_gguf_row(self.gate_up_dtype, chunk, &mut row)
-                .map_err(|error| LlmError::Load(format!("ash-llm inkling2 gate_up row: {error}")))?;
+            decode_gguf_row(self.gate_up_dtype, chunk, &mut row).map_err(|error| {
+                LlmError::Load(format!("ash-llm inkling2 gate_up row: {error}"))
+            })?;
             for (column, &value) in row.iter().enumerate() {
                 gate_up[column * gu_rows + index] = value;
             }
         }
-        let mut down = vec![0.0; d_rows * self.hidden];
+        // GGUF stores down as [ffn (cols), hidden (rows), experts]; matmul needs [ffn, hidden].
+        let mut down = vec![0.0; self.ffn * self.hidden];
+        let mut down_row = vec![0.0; self.ffn];
         for (index, chunk) in staging[gu_rows * gu_row_bytes..]
             .chunks_exact(d_row_bytes)
             .enumerate()
         {
-            decode_gguf_row(self.down_dtype, chunk, &mut row)
+            decode_gguf_row(self.down_dtype, chunk, &mut down_row)
                 .map_err(|error| LlmError::Load(format!("ash-llm inkling2 down row: {error}")))?;
-            down[index * self.hidden..(index + 1) * self.hidden].copy_from_slice(&row);
+            for (column, &value) in down_row.iter().enumerate() {
+                down[column * self.hidden + index] = value;
+            }
         }
         Ok((gate_up, down))
     }
@@ -367,12 +401,7 @@ pub struct GlobalWeights {
     pub output_res_query: Vec<f32>,
 }
 
-fn read_vec(
-    path: &Path,
-    map: &GgufMap,
-    name: &str,
-    shape: &[usize],
-) -> Result<Vec<f32>, LlmError> {
+fn read_vec(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec<f32>, LlmError> {
     let tensor = map
         .get(name)
         .ok_or_else(|| load_error(path, format!("tensor '{name}' missing")))?;
@@ -401,6 +430,17 @@ pub struct Inkling2Model {
     layers: Vec<LayerWeights>,
 }
 
+impl std::fmt::Debug for Inkling2Model {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Inkling2Model")
+            .field("geometry", &self.geometry)
+            .field("placement", &self.placement)
+            .field("layers", &self.layers.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Inkling2Model {
     /// Load one GGUF using [`admit::admit_mini`] for real Mini names and
     /// [`admit::admit`] for synthetic tiny-geometry bundles.
@@ -409,6 +449,7 @@ impl Inkling2Model {
     ///
     /// Named [`LlmError::Load`] for every refused geometry, dtype, tokenizer,
     /// placement or Vulkan resource failure.
+    #[allow(clippy::too_many_lines)]
     pub fn load(
         path: &Path,
         map: &GgufMap,
@@ -489,8 +530,16 @@ impl Inkling2Model {
                 attn_q: weight(&blk("attn_q.weight"), &[g.hidden, g.q_dim()], Some(layer))?,
                 attn_k: weight(&blk("attn_k.weight"), &[g.hidden, g.kv_dim()], Some(layer))?,
                 attn_v: weight(&blk("attn_v.weight"), &[g.hidden, g.kv_dim()], Some(layer))?,
-                attn_gate: weight(&blk("attn_gate.weight"), &[g.hidden, g.q_dim()], Some(layer))?,
-                attn_output: weight(&blk("attn_output.weight"), &[g.q_dim(), g.hidden], Some(layer))?,
+                attn_gate: weight(
+                    &blk("attn_gate.weight"),
+                    &[g.hidden, g.q_dim()],
+                    Some(layer),
+                )?,
+                attn_output: weight(
+                    &blk("attn_output.weight"),
+                    &[g.q_dim(), g.hidden],
+                    Some(layer),
+                )?,
                 attn_sink_proj: weight(
                     &blk("attn_sink_proj.weight"),
                     &[g.hidden, g.q_heads],
@@ -555,7 +604,6 @@ impl Inkling2Model {
     fn weight_bytes(&self) -> (usize, usize) {
         let all = std::iter::once(&self.globals.token_embd)
             .chain(std::iter::once(&self.globals.output))
-
             .chain(self.layers.iter().flat_map(|layer| {
                 [
                     &layer.attn_q,
@@ -567,12 +615,12 @@ impl Inkling2Model {
                     &layer.ffn_gate_inp,
                 ]
                 .into_iter()
-                .chain(layer.controls.iter().flat_map(|ctrl| {
-                    ctrl.down
+                .chain(
+                    layer
+                        .controls
                         .iter()
-                        .chain(&ctrl.forget)
-                        .chain(&ctrl.gain)
-                }))
+                        .flat_map(|ctrl| ctrl.down.iter().chain(&ctrl.forget).chain(&ctrl.gain)),
+                )
             }));
         all.fold((0, 0), |(host, device), weight| {
             (host + weight.host_bytes(), device + weight.device_bytes())
@@ -617,14 +665,10 @@ impl Inkling2Model {
         let recurrent_bytes = schedule.visits.len() * g.hidden * 4 * 4;
         let position_bytes = schedule.visits.len() * 4;
         let metadata_bytes = schedule.visits.len() * 16;
-        let scratch_bytes =
-            (2 * g.q_dim() + 4 * g.hidden + g.experts_used * g.expert_ffn) * 4;
+        let scratch_bytes = (2 * g.q_dim() + 4 * g.hidden + g.experts_used * g.expert_ffn) * 4;
         let (host_weight_bytes, device_weight_bytes) = self.weight_bytes();
-        let state_bytes = kv_bytes
-            + recurrent_bytes
-            + position_bytes
-            + metadata_bytes
-            + scratch_bytes;
+        let state_bytes =
+            kv_bytes + recurrent_bytes + position_bytes + metadata_bytes + scratch_bytes;
         Ok(Inkling2StateBytes {
             kv_bytes,
             recurrent_bytes,
@@ -680,7 +724,7 @@ impl Inkling2Tokenizer {
                 return Err(load_error(
                     path,
                     "tokenizer.ggml.eos_token_id missing or not uint32",
-                ))
+                ));
             }
         };
         if eos_id as usize >= tokens.len() {
@@ -720,24 +764,19 @@ impl Inkling2Tokenizer {
     ///
     /// [`LlmError::Load`] when a role is unsupported or the rendered prompt
     /// exceeds `limit_bytes`.
-    pub fn render(&self, messages: &[honkbox_llm_worker::Message], limit_bytes: usize) -> Result<String, LlmError> {
+    pub fn render(&self, messages: &[ChatMessage], limit_bytes: usize) -> Result<String, LlmError> {
         let mut prompt = String::new();
         let mut effort_emitted = false;
         for message in messages {
-            if !effort_emitted && message.role != "system" {
+            if !effort_emitted && message.role != Role::System {
                 prompt.push_str(THINKING_EFFORT_PREFIX);
                 effort_emitted = true;
             }
-            let marker = match message.role.as_str() {
-                "system" => "<|message_system|>",
-                "user" => "<|message_user|>",
-                "assistant" => "<|message_model|>",
-                "tool" => "<|message_tool|>",
-                other => {
-                    return Err(LlmError::Load(format!(
-                        "ash-llm inkling2: unknown chat role '{other}'"
-                    )))
-                }
+            let marker = match message.role {
+                Role::System => "<|message_system|>",
+                Role::User => "<|message_user|>",
+                Role::Assistant => "<|message_model|>",
+                Role::Tool => "<|message_tool|>",
             };
             prompt.push_str(marker);
             prompt.push_str("<|content_text|>");
