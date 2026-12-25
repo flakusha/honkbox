@@ -7,12 +7,11 @@
 //! `[EMPTY_<id>]`; a merge row `"<left> <right>"` splits at the first space
 //! after its leading character and ranks its pair by row; a repeated pair
 //! keeps its first rank. Raw text is tokenized by partitioning special pieces
-//! out first (longest first), splitting what remains with the [`super::qwen35`]
+//! out first (longest first), splitting what remains with the selected
 //! pre-tokenizer and applying ranked merges to every piece. A merged symbol
 //! missing from the vocabulary resolves to the one-character token of each of
 //! its bytes; bytes without one are dropped.
 
-use super::qwen35;
 use super::{ByteBpe, TokenizerError, malformed};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -178,6 +177,7 @@ impl ByteBpe {
         &self,
         text: &str,
         parse_control: bool,
+        split: fn(&str) -> Vec<Range<usize>>,
     ) -> (Vec<u32>, Vec<Range<usize>>) {
         let mut fragments = vec![Fragment::Text(0..text.len())];
         for (id, special, kind) in self.specials.as_deref().unwrap_or_default() {
@@ -217,7 +217,7 @@ impl ByteBpe {
                 }
                 Fragment::Text(range) => {
                     let text = &text[range.clone()];
-                    for piece in qwen35::split(text) {
+                    for piece in split(text) {
                         let mut cursor = 0;
                         for (token, length) in self.bpe(&text[piece.clone()]) {
                             let at = piece.start + cursor;

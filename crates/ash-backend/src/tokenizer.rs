@@ -11,6 +11,7 @@
 
 mod gguf_bpe;
 mod qwen35;
+pub(crate) mod tekken_num3;
 mod unicode;
 #[allow(clippy::unreadable_literal)]
 mod unicode_data;
@@ -151,6 +152,9 @@ pub enum PreTokenizer {
     Qwen35,
     /// `tokenizer.ggml.pre = "llama4"` (vendored GPT4O pre-tokenizer).
     Llama4,
+    /// `tokenizer.ggml.pre = "tekken-num3"`: the Mistral Tekken regex with
+    /// right-aligned groups of three digits.
+    TekkenNum3,
 }
 
 /// Special token declaration resolved against the caller's vocabulary.
@@ -884,6 +888,21 @@ impl Tokenizer {
         Self::build(TokenizerProfile::Qwen35, Model::ByteBpe(model), &metadata)
     }
 
+    /// Build the NemoChonk profile from the `tokenizer.ggml.*` arrays of a
+    /// real GGUF: GPT-2 byte BPE with the `tekken-num3` pre-tokenizer.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public constructor takes owned metadata to keep the established API stable"
+    )]
+    pub fn nemochonk_bpe(
+        asset: BpeAsset,
+        mut metadata: TokenizerMetadata,
+    ) -> Result<Self, TokenizerError> {
+        metadata.pre_tokenizer = Some(PreTokenizer::TekkenNum3);
+        let model = ByteBpe::from_gguf(asset)?;
+        Self::build(TokenizerProfile::Qwen35, Model::ByteBpe(model), &metadata)
+    }
+
     /// Build the Muse Glimmer profile from the `tokenizer.ggml.*` arrays of a
     /// real GGUF: GPT-2 byte BPE with `pre = "llama4"` and BOS injection.
     #[expect(
@@ -920,7 +939,11 @@ impl Tokenizer {
         }
         let expected = expected_pre_tokenizer(profile, &model);
         let pre_token = metadata.pre_tokenizer.unwrap_or(expected);
-        if pre_token != expected {
+        let is_tekken_num3 = matches!(
+            (&model, pre_token),
+            (Model::ByteBpe(core), PreTokenizer::TekkenNum3) if core.is_gguf()
+        );
+        if !is_tekken_num3 && pre_token != expected {
             return Err(TokenizerError::UnsupportedField("pre_tokenizer".to_owned()));
         }
         let mut specials = HashMap::new();
@@ -1035,7 +1058,10 @@ impl Tokenizer {
             // A GGUF byte-BPE vocabulary partitions specials and splits
             // itself; the profile pre-tokenizer is not applied again.
             (Model::ByteBpe(model), PreTokenizer::Qwen35 | PreTokenizer::Llama4) => {
-                Ok(model.encode_typed(text, parse_control))
+                Ok(model.encode_typed(text, parse_control, super::qwen35::split))
+            }
+            (Model::ByteBpe(model), PreTokenizer::TekkenNum3) => {
+                Ok(model.encode_typed(text, parse_control, super::tekken_num3::split))
             }
             _ => self.encode_raw(&self.split(text)),
         }
@@ -1164,9 +1190,10 @@ impl Tokenizer {
                 ByteBpe::pieces(&normalized, false)
             }
             PreTokenizer::Lfm2 => ByteBpe::pieces(text, true),
-            PreTokenizer::Unicode | PreTokenizer::Qwen35 | PreTokenizer::Llama4 => {
-                vec![text.to_owned()]
-            }
+            PreTokenizer::Unicode
+            | PreTokenizer::Qwen35
+            | PreTokenizer::Llama4
+            | PreTokenizer::TekkenNum3 => vec![text.to_owned()],
         }
     }
 

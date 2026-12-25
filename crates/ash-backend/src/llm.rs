@@ -50,6 +50,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 pub mod muse_glimmer;
+pub mod nemochonk;
 pub mod qwen35;
 pub mod qwen4;
 
@@ -62,6 +63,7 @@ pub const ASH_LLM_ARCHES: &[&str] = &[
     muse_glimmer::ARCHITECTURE,
     muse_glimmer::CANONICAL_ARCHITECTURE,
     inkling2::ARCHITECTURE,
+    nemochonk::ARCHITECTURE,
 ];
 pub mod recovery_harness;
 pub mod sampling;
@@ -81,6 +83,7 @@ enum RuntimeModel {
     Qwen4(Box<Qwen4Model>),
     MuseGlimmer(Box<muse_glimmer::MuseGlimmerModel>),
     Inkling2(Arc<inkling2::Inkling2Model>),
+    Nemochonk(Arc<nemochonk::NemochonkModel>),
 }
 
 impl Runtime {
@@ -92,6 +95,9 @@ impl Runtime {
                 model.geometry.context.min(muse_glimmer::MAX_CONTEXT_TOKENS)
             }
             RuntimeModel::Inkling2(model) => model.geometry.context,
+            RuntimeModel::Nemochonk(model) => {
+                model.geometry.context.min(nemochonk::loader::MAX_KV_TOKENS)
+            }
         }
     }
 
@@ -101,6 +107,7 @@ impl Runtime {
             RuntimeModel::Qwen4(model) => model.weights.embedding.len() / model.geometry.hidden,
             RuntimeModel::MuseGlimmer(model) => model.geometry.vocab,
             RuntimeModel::Inkling2(model) => model.geometry.vocab_unpadded,
+            RuntimeModel::Nemochonk(model) => model.geometry.vocab,
         }
     }
 }
@@ -141,6 +148,11 @@ fn prefix_identity(runtime: &Runtime, options: AshLlmOptions) -> PrefixIdentity 
         }
         RuntimeModel::Inkling2(model) => {
             inkling2::ARCHITECTURE.hash(&mut hasher);
+            format!("{:?}", model.geometry).hash(&mut hasher);
+            format!("{:?}", model.placement).hash(&mut hasher);
+        }
+        RuntimeModel::Nemochonk(model) => {
+            nemochonk::ARCHITECTURE.hash(&mut hasher);
             format!("{:?}", model.geometry).hash(&mut hasher);
             format!("{:?}", model.placement).hash(&mut hasher);
         }
@@ -476,6 +488,7 @@ pub(crate) enum Session {
     Qwen4(Box<Qwen4Session>),
     MuseGlimmer(Box<MuseGlimmerSession>),
     Inkling2(Box<Inkling2Session>),
+    Nemochonk(Box<NemochonkSession>),
 }
 
 impl Session {
@@ -527,6 +540,8 @@ impl Session {
             }
             RuntimeModel::Inkling2(model) => Inkling2Session::prefill(model, tokens, cancel)
                 .map(|session| Self::Inkling2(Box::new(session))),
+            RuntimeModel::Nemochonk(model) => NemochonkSession::prefill(model, tokens, cancel)
+                .map(|session| Self::Nemochonk(Box::new(session))),
         }?;
         {
             let mut cache = lock_prefix(cache);
@@ -549,7 +564,7 @@ impl Session {
                     CachedState::MuseGlimmer(session.state.clone()),
                     session.logits.clone(),
                 ),
-                Self::Inkling2(_) => {}
+                Self::Inkling2(_) | Self::Nemochonk(_) => {}
             }
         }
         Ok(session)
@@ -572,6 +587,9 @@ impl Session {
                 session.advance(token, model, cancel)
             }
             (Self::Inkling2(session), RuntimeModel::Inkling2(_)) => session.advance(token, cancel),
+            (Self::Nemochonk(session), RuntimeModel::Nemochonk(_)) => {
+                session.advance(token, cancel)
+            }
             _ => Err(LlmError::Decode(
                 "session and model families disagree".to_owned(),
             )),
@@ -584,13 +602,16 @@ impl Session {
             Self::Qwen4(session) => &session.logits,
             Self::MuseGlimmer(session) => &session.logits,
             Self::Inkling2(session) => &session.logits,
+            Self::Nemochonk(session) => &session.logits,
         }
     }
 
     /// Speculative counters: drafted, accepted (`(0, 0)` without MTP).
     fn speculation(&self) -> (u32, u32) {
         match self {
-            Self::Qwen35(_) | Self::MuseGlimmer(_) | Self::Inkling2(_) => (0, 0),
+            Self::Qwen35(_) | Self::MuseGlimmer(_) | Self::Inkling2(_) | Self::Nemochonk(_) => {
+                (0, 0)
+            }
             Self::Qwen4(session) => session.speculation(),
         }
     }
@@ -1034,15 +1055,49 @@ impl Inkling2Session {
     }
 }
 
+/// Request-local `nemochonk` decode state. Prefix reuse is disabled: the
+/// hyper-connection streams are per-token, and recurrent / KV state has no COW
+/// copy, so every session replays its prompt from token zero.
+pub(crate) struct NemochonkSession {
+    inner: nemochonk::NemochonkSession,
+    logits: Vec<f32>,
+}
+
+impl NemochonkSession {
+    fn prefill(
+        model: &Arc<nemochonk::NemochonkModel>,
+        tokens: &[u32],
+        cancel: &RequestCancel,
+    ) -> Result<Self, LlmError> {
+        let mut inner = nemochonk::NemochonkSession::new(Arc::clone(model))?;
+        let mut logits = Vec::new();
+        for &token in tokens {
+            if cancel.is_cancelled() {
+                return Err(LlmError::Cancelled);
+            }
+            logits = inner.advance(token)?;
+        }
+        Ok(Self { inner, logits })
+    }
+
+    fn advance(&mut self, token: u32, cancel: &RequestCancel) -> Result<(), LlmError> {
+        if cancel.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        self.logits = self.inner.advance(token)?;
+        Ok(())
+    }
+}
 impl AshLlmPipeline {
-    /// Load a `qwen35`, `qwen4exp`, `muse-glimmer` or `inkling2_loop` GGUF bundle and bind the
+    /// Load a `qwen35`, `qwen4exp`, `muse-glimmer`, `inkling2_loop` or `nemochonk` GGUF bundle and bind the
     /// execution device.
     ///
     /// # Errors
     ///
     /// [`LlmError::Load`] for an unknown `general.architecture` or any loader
     /// rejection (see [`qwen35::loader::load`], [`qwen4::loader::load`],
-    /// [`muse_glimmer::load`] and [`inkling2::Inkling2Model::load`]).
+    /// [`muse_glimmer::load`], [`inkling2::Inkling2Model::load`] and
+    /// [`nemochonk::NemochonkModel::load`]).
     pub fn load(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
         let map = GgufMap::read(path)
             .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
@@ -1075,14 +1130,29 @@ impl AshLlmPipeline {
                 };
                 (RuntimeModel::Inkling2(model), tokenizer)
             }
+            nemochonk::ARCHITECTURE => {
+                let placement = nemochonk::Placement::from_env()?;
+                let model = Arc::new(nemochonk::NemochonkModel::load(
+                    path,
+                    &map,
+                    Arc::clone(&device),
+                    placement,
+                )?);
+                let tokenizer = Qwen35Tokenizer {
+                    tokenizer: model.tokenizer.tokenizer.clone(),
+                    eos: model.tokenizer.eos.clone(),
+                };
+                (RuntimeModel::Nemochonk(model), tokenizer)
+            }
             other => {
                 return Err(LlmError::Load(format!(
-                    "ash-llm {}: architecture '{other}' is not '{}', '{}', '{}' or '{}'",
+                    "ash-llm {}: architecture '{other}' is not '{}', '{}', '{}', '{}' or '{}'",
                     path.display(),
                     loader::ARCHITECTURE,
                     qwen4::ARCHITECTURE,
                     muse_glimmer::ARCHITECTURE,
-                    inkling2::ARCHITECTURE
+                    inkling2::ARCHITECTURE,
+                    nemochonk::ARCHITECTURE
                 )));
             }
         };
@@ -1295,6 +1365,10 @@ impl AshLlmPipeline {
                     .encode(&text, max_tokens)
                     .map_err(|error| LlmError::Tokenizer(error.to_string()))?
             }
+            RuntimeModel::Nemochonk(model) => crate::tokenizer::Encoded {
+                ids: model.tokenizer.encode_chat(&req.messages, max_tokens)?,
+                spans: Vec::new(),
+            },
             _ => tokenizer
                 .apply_chat_template(&messages, max_tokens)
                 .map_err(|error| LlmError::ChatTemplate(error.to_string()))?,
@@ -1510,6 +1584,7 @@ mod tests {
                 muse_glimmer::ARCHITECTURE,
                 muse_glimmer::CANONICAL_ARCHITECTURE,
                 crate::llm::inkling2::ARCHITECTURE,
+                crate::llm::nemochonk::ARCHITECTURE,
             ]
         );
     }

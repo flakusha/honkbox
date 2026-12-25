@@ -372,6 +372,7 @@ pub fn canonical_family_id(raw: &str) -> Option<&'static str> {
         "muse_glimmer" | "muse-glimmer" => "muse_glimmer",
         "inkling2" => "inkling2",
         "inkling2-loop" | "inkling2_loop" => "inkling2-loop",
+        "nemochonk" => "nemochonk",
         "deepseek2" => "deepseek2",
         "phi3" => "phi3",
         "bert" => "bert",
