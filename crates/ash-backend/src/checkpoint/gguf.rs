@@ -225,6 +225,7 @@ fn storage_layout(dtype: u32) -> Option<(u64, u64)> {
         18 => Some((256, 98)),                                          // IQ3_XXS
         23 => Some((256, 136)),                                         // IQ4_XS
         39 => Some((32, 17)),                                           // MXFP4
+        40 => Some((64, 36)),                                           // NVFP4
         _ => None,
     }
 }
@@ -798,6 +799,11 @@ impl GgufMap {
     pub fn get_aliased<'a>(&'a self, name: &str, aliases: &[&str]) -> Option<&'a GgufTensor> {
         self.get(name)
             .or_else(|| aliases.iter().find_map(|alias| self.get(alias)))
+    }
+
+    /// All tensors in the map, by exact GGUF name.
+    pub fn tensors(&self) -> &BTreeMap<String, GgufTensor> {
+        &self.tensors
     }
 
     /// Number of tensors in the map.

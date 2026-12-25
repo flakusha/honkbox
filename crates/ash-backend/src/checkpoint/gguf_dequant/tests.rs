@@ -932,3 +932,30 @@ fn gguf_dequant_rows_match_tensor_decode_for_mxfp4_and_iq() {
     // The next IQ codebook format stays unadmitted until its own lane.
     assert_eq!(row_block(16), None);
 }
+
+#[test]
+fn gguf_dequant_nvfp4_matches_vendor_scale_and_e2m1_table() {
+    // Four UE4M3 sub-block scales (0x38 = 0.5) + 32 packed E2M1 nibbles.
+    let mut block = [0_u8; 36];
+    block[..4].fill(0x38);
+    block[4..12].fill(0x12); // low nibble 2 -> 2.0 * 0.5 = 1.0; high nibble 1 -> 0.5
+    let bytes = [block, block].concat();
+    let decoded = decode_gguf_tensor(&bytes, &tensor(40, &[2, 64], bytes.len()))
+        .expect("nvfp4 tensor decode");
+    assert_eq!(decoded.len(), 128);
+    assert_eq!(decoded[0], 1.0);
+    assert_eq!(decoded[1], 0.5);
+    assert_eq!(decoded[16], 1.0); // UE4M3 scale applies to each 16-value sub-block
+    assert_eq!(row_block(40), Some((64, 36)));
+    let mut row = [0.0_f32; 64];
+    decode_gguf_row(40, &block, &mut row).expect("nvfp4 row decode");
+    assert_eq!(&row[..16], &decoded[..16]);
+    // NaN scale (0x7F) decodes to zero; 0x00 also decodes to zero.
+    let mut zero = block;
+    zero[0] = 0x7F;
+    zero[1] = 0x00;
+    let zero_decoded =
+        decode_gguf_tensor(&zero, &tensor(40, &[64], zero.len())).expect("nvfp4 zero scales");
+    assert!(zero_decoded[..16].iter().all(|&value| value == 0.0));
+    assert!(zero_decoded[16..32].iter().all(|&value| value == 0.0));
+}

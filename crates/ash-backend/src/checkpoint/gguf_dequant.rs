@@ -51,6 +51,9 @@ const IQ4_XS_VALUES: usize = 256;
 const IQ4_XS_BYTES: usize = 136;
 const MXFP4_VALUES: usize = 32;
 const MXFP4_BYTES: usize = 17;
+const NVFP4_VALUES: usize = 64;
+const NVFP4_BYTES: usize = 36;
+const NVFP4_SUB: usize = 16;
 const IQ2_XS_VALUES: usize = 256;
 const IQ2_XS_BYTES: usize = 74;
 const IQ3_XXS_VALUES: usize = 256;
@@ -262,7 +265,7 @@ const IQ3_XXS_GRID: [u32; 256] = [
 /// F16 (1), `Q4_0` (2), `Q4_1` (3), `Q5_0` (6), `Q5_1` (7), `Q8_0` (8),
 /// `Q2_K` (10), `Q3_K` (11), `Q4_K` (12), `Q5_K` (13), `Q6_K` (14),
 /// `IQ2_XS` (17), `IQ3_XXS` (18), `IQ4_NL` (20), `IQ4_XS` (23),
-/// BF16 (30) and `MXFP4` (39).
+/// BF16 (30), `MXFP4` (39) and `NVFP4` (40).
 pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f32>> {
     let elements = checked_elements(tensor)?;
     if bytes.len() != tensor.byte_len {
@@ -393,6 +396,52 @@ fn decode_mxfp4(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32
         MXFP4_VALUES,
         MXFP4_BYTES,
         mxfp4_block,
+    )
+}
+
+/// Unsigned E4M3 (bias 7, 3 mantissa bits) scale byte returned as `raw * 0.5`,
+/// matching `ggml_ue4m3_to_fp32` (`ggml-impl.h` of llama-cpp-sys-4 0.12.0).
+/// `0` and `0x7F` (NaN) decode to zero.
+fn ue4m3_to_f32_half(byte: u8) -> f32 {
+    if byte == 0 || byte == 0x7F {
+        return 0.0;
+    }
+    let exp = u32::from(byte >> 3);
+    let man = u32::from(byte & 0x7);
+    if exp == 0 {
+        // man * 2^-9 * 0.5 = man * 2^-10 (exact binary power).
+        f32::from(man) * (1.0 / 1024.0)
+    } else {
+        // (1 + man/8) * 2^(exp - 8), encoded as a normal f32.
+        f32::from_bits((119 + exp) << 23 | man << 20)
+    }
+}
+
+/// Decode one `NVFP4` super-block: four 16-value sub-blocks, each with one
+/// UE4M3 scale byte, followed by 32 packed E2M1 nibbles (pinned
+/// `block_nvfp4` / `ggml_vec_dot_nvfp4_q8_0_generic` in vendor 0.12.0).
+#[allow(clippy::unnecessary_wraps)] // uniform BlockDecoder signature; NVFP4 blocks cannot fail
+fn nvfp4_block(block: &[u8], out: &mut [f32], _name: &str, _index: usize) -> io::Result<()> {
+    for sub in 0..4 {
+        let scale = ue4m3_to_f32_half(block[sub]);
+        let start = 4 + sub * (NVFP4_SUB / 2);
+        for (j, &quant) in block[start..start + NVFP4_SUB / 2].iter().enumerate() {
+            out[sub * NVFP4_SUB + j] = f32::from(MXFP4_KVALUES[usize::from(quant & 0xF)]) * scale;
+            out[sub * NVFP4_SUB + j + NVFP4_SUB / 2] =
+                f32::from(MXFP4_KVALUES[usize::from(quant >> 4)]) * scale;
+        }
+    }
+    Ok(())
+}
+
+fn decode_nvfp4(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f32>> {
+    decode_blocks(
+        bytes,
+        elements,
+        name,
+        NVFP4_VALUES,
+        NVFP4_BYTES,
+        nvfp4_block,
     )
 }
 
@@ -695,6 +744,7 @@ pub fn row_block(dtype: u32) -> Option<(usize, usize)> {
         20 => Some((IQ4_NL_VALUES, IQ4_NL_BYTES)),
         23 => Some((IQ4_XS_VALUES, IQ4_XS_BYTES)),
         39 => Some((MXFP4_VALUES, MXFP4_BYTES)),
+        40 => Some((NVFP4_VALUES, NVFP4_BYTES)),
         _ => None,
     }
 }
@@ -721,6 +771,7 @@ fn block_decoder(dtype: u32) -> Option<TensorDecoder> {
         20 => decode_iq4_nl,
         23 => decode_iq4_xs,
         39 => decode_mxfp4,
+        40 => decode_nvfp4,
         _ => return None,
     })
 }
