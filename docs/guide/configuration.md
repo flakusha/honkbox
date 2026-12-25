@@ -168,7 +168,9 @@ those starters. The managed download roots are appended independently:
 `<data_dir>/models/{llm,sd,stt,tts,ocr}` (SD downloads use
 `models/sd/checkpoints`). They remain scannable even when other roots are
 configured, so completed downloads appear in `GET /v1/models`; exact duplicates
-are removed.
+are removed. `DELETE /v1/models/{slug}` only removes files strictly inside these
+configured scan roots (symlink-safe; outside/unverifiable targets are refused
+closed); see [Models](models.md#delete-a-model-delete-v1modelsslug).
 
 HuggingFace conventions: built-in default LLM root `~/.cache/huggingface`
 (used unless `[models] llm_dirs` or `HONKBOX_LLM_DIRS` replaces the base
