@@ -556,13 +556,15 @@ fn read_tokenizer_arrays(
         ));
     }
     let pre = text_metadata(map, PRE_KEY)?.unwrap_or_default();
-    // The Qwen BPE pre-tokenizer is shared; the id is only architecture-named.
-    if pre != ARCHITECTURE && pre != "qwen4" {
+    // The GPT-2 byte-BPE pre-tokenizer is shared across Qwen and Muse Glimmer;
+    // the id is only architecture-named.
+    if pre != ARCHITECTURE && pre != "qwen4" && pre != "llama4" {
         return Err(metadata_error(
             PRE_KEY,
-            format!("'{pre}' is not '{ARCHITECTURE}' or 'qwen4'"),
+            format!("'{pre}' is not '{ARCHITECTURE}', 'qwen4' or 'llama4'"),
         ));
     }
+    let llama4 = pre == "llama4";
     let merges = string_array(path, map, MERGES_KEY)?
         .ok_or_else(|| metadata_error(MERGES_KEY, "missing"))?;
     let mut specials = Vec::new();
@@ -574,18 +576,36 @@ fn read_tokenizer_arrays(
             });
         }
     }
-    // Real Qwen GGUFs carry ChatML controls as plain vocab tokens; register
-    // them by exact token text so the chat template can render ChatML.
-    for name in ["im_start", "im_end"] {
+    if let Some(GgufValue::Uint32(id)) = map.get_metadata("tokenizer.ggml.eot_token_id") {
+        specials.push(SpecialTokenMeta {
+            name: "eot".to_owned(),
+            id: *id,
+        });
+    }
+    // Real Qwen/Muse GGUFs carry structural controls as plain vocab tokens;
+    // register them by exact token text so chat templates can render them.
+    let controls: &[&str] = if llama4 {
+        &["im_start", "im_end", "start", "message", "eom"]
+    } else {
+        &["im_start", "im_end"]
+    };
+    for name in controls {
         let text = format!("<|{name}|>");
-        if let Some(position) = tokens.iter().position(|token| token == &text) {
-            let id = u32::try_from(position)
-                .map_err(|_| metadata_error(TOKENS_KEY, "vocab id exceeds u32"))?;
-            specials.push(SpecialTokenMeta {
-                name: name.to_owned(),
-                id,
-            });
+        let Some(position) = tokens.iter().position(|token| token == &text) else {
+            continue;
+        };
+        let id = u32::try_from(position)
+            .map_err(|_| metadata_error(TOKENS_KEY, "vocab id exceeds u32"))?;
+        if specials
+            .iter()
+            .any(|meta| meta.name == *name && meta.id == id)
+        {
+            continue;
         }
+        specials.push(SpecialTokenMeta {
+            name: (*name).to_owned(),
+            id,
+        });
     }
     let asset = BpeAsset {
         tokens,
@@ -594,19 +614,29 @@ fn read_tokenizer_arrays(
     };
     let metadata = TokenizerMetadata {
         specials,
-        pre_tokenizer: Some(PreTokenizer::Qwen35),
+        pre_tokenizer: Some(if llama4 {
+            PreTokenizer::Llama4
+        } else {
+            PreTokenizer::Qwen35
+        }),
         ..TokenizerMetadata::default()
     };
-    let tokenizer = Tokenizer::qwen35_bpe(asset, metadata)
-        .map_err(|error| LlmError::Load(format!("ash-llm: {error}")))?;
+    let tokenizer = if llama4 {
+        Tokenizer::muse_glimmer_bpe(asset, metadata)
+    } else {
+        Tokenizer::qwen35_bpe(asset, metadata)
+    }
+    .map_err(|error| LlmError::Load(format!("ash-llm: {error}")))?;
     let eos = tokenizer
         .special_id("eos")
         .ok_or_else(|| metadata_error("tokenizer.ggml.eos_token_id", "missing"))?;
     let mut eos_ids = vec![eos];
-    if let Some(im_end) = tokenizer.special_id("im_end")
-        && im_end != eos
-    {
-        eos_ids.push(im_end);
+    for extra in ["im_end", "eot"] {
+        if let Some(id) = tokenizer.special_id(extra)
+            && !eos_ids.contains(&id)
+        {
+            eos_ids.push(id);
+        }
     }
     Ok(Qwen35Tokenizer {
         tokenizer,

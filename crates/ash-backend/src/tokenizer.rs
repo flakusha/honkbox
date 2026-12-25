@@ -115,6 +115,9 @@ pub enum TokenizerProfile {
     Gemma,
     /// Qwen3.5 Unigram adapter: raw text, no injected controls.
     Qwen35,
+    /// Muse Glimmer 1.5 GGUF byte-BPE: `gpt2` / `llama4` pre-tokenizer,
+    /// BOS injection and Llama4-style structural control tokens.
+    MuseGlimmer,
 }
 
 impl TokenizerProfile {
@@ -125,6 +128,7 @@ impl TokenizerProfile {
             Self::Lfm2 => "lfm2",
             Self::Gemma => "gemma",
             Self::Qwen35 => "qwen35",
+            Self::MuseGlimmer => "muse-glimmer",
         }
     }
 }
@@ -145,6 +149,8 @@ pub enum PreTokenizer {
     /// (contractions, letter/mark runs, single digits, punctuation with an
     /// optional leading space, whitespace runs).
     Qwen35,
+    /// `tokenizer.ggml.pre = "llama4"` (vendored GPT4O pre-tokenizer).
+    Llama4,
 }
 
 /// Special token declaration resolved against the caller's vocabulary.
@@ -685,13 +691,17 @@ fn default_pre_tokenizer(profile: TokenizerProfile) -> PreTokenizer {
         TokenizerProfile::Clip => PreTokenizer::Clip,
         TokenizerProfile::Lfm2 => PreTokenizer::Lfm2,
         TokenizerProfile::Gemma | TokenizerProfile::Qwen35 => PreTokenizer::Unicode,
+        TokenizerProfile::MuseGlimmer => PreTokenizer::Llama4,
     }
 }
 
-/// A GGUF byte-BPE vocabulary always splits with the `qwen35` pre-tokenizer;
+/// A GGUF byte-BPE vocabulary splits with the profile's pre-tokenizer;
 /// every other model follows its profile default.
 fn expected_pre_tokenizer(profile: TokenizerProfile, model: &Model) -> PreTokenizer {
     match model {
+        Model::ByteBpe(core) if core.is_gguf() && profile == TokenizerProfile::MuseGlimmer => {
+            PreTokenizer::Llama4
+        }
         Model::ByteBpe(core) if core.is_gguf() => PreTokenizer::Qwen35,
         _ => default_pre_tokenizer(profile),
     }
@@ -700,7 +710,9 @@ fn expected_pre_tokenizer(profile: TokenizerProfile, model: &Model) -> PreTokeni
 fn injection(profile: TokenizerProfile) -> (Option<&'static str>, Option<&'static str>) {
     match profile {
         TokenizerProfile::Clip => (Some("bos"), Some("eos")),
-        TokenizerProfile::Lfm2 | TokenizerProfile::Gemma => (Some("bos"), None),
+        TokenizerProfile::Lfm2 | TokenizerProfile::Gemma | TokenizerProfile::MuseGlimmer => {
+            (Some("bos"), None)
+        }
         TokenizerProfile::Qwen35 => (None, None),
     }
 }
@@ -717,6 +729,11 @@ fn is_special_name(name: &str) -> bool {
         "bos"
             | "eos"
             | "unk"
+            | "pad"
+            | "eot"
+            | "eom"
+            | "start"
+            | "message"
             | "system_start"
             | "system_end"
             | "user_start"
@@ -753,7 +770,7 @@ impl ChatSpec {
                 close,
                 suffix: &["eos"],
             }),
-            TokenizerProfile::Clip => None,
+            TokenizerProfile::Clip | TokenizerProfile::MuseGlimmer => None,
         }
     }
 }
@@ -865,6 +882,24 @@ impl Tokenizer {
     ) -> Result<Self, TokenizerError> {
         let model = ByteBpe::from_gguf(asset)?;
         Self::build(TokenizerProfile::Qwen35, Model::ByteBpe(model), &metadata)
+    }
+
+    /// Build the Muse Glimmer profile from the `tokenizer.ggml.*` arrays of a
+    /// real GGUF: GPT-2 byte BPE with `pre = "llama4"` and BOS injection.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public constructor takes owned metadata to keep the established API stable"
+    )]
+    pub fn muse_glimmer_bpe(
+        asset: BpeAsset,
+        metadata: TokenizerMetadata,
+    ) -> Result<Self, TokenizerError> {
+        let model = ByteBpe::from_gguf(asset)?;
+        Self::build(
+            TokenizerProfile::MuseGlimmer,
+            Model::ByteBpe(model),
+            &metadata,
+        )
     }
 
     fn build(
@@ -999,7 +1034,7 @@ impl Tokenizer {
         match (&self.model, self.pre_token) {
             // A GGUF byte-BPE vocabulary partitions specials and splits
             // itself; the profile pre-tokenizer is not applied again.
-            (Model::ByteBpe(model), PreTokenizer::Qwen35) => {
+            (Model::ByteBpe(model), PreTokenizer::Qwen35 | PreTokenizer::Llama4) => {
                 Ok(model.encode_typed(text, parse_control))
             }
             _ => self.encode_raw(&self.split(text)),
@@ -1031,32 +1066,63 @@ impl Tokenizer {
         messages: &[ChatMessage],
         limit: usize,
     ) -> Result<Encoded, TokenizerError> {
-        let spec = ChatSpec::for_profile(self.profile)
-            .ok_or_else(|| TokenizerError::UnsupportedTemplate(self.profile.label().to_owned()))?;
-        let mut parts: Vec<Part<'_>> = Vec::new();
-        if self.chatml {
-            // ChatML (real Qwen GGUFs): `<|im_start|>role\n` + content +
-            // `<|im_end|>\n` per message; generation prompt ends with
-            // `<|im_start|>assistant\n`.
+        let parts: Vec<Part<'_>> = if self.profile == TokenizerProfile::MuseGlimmer {
+            // Structural Llama4-style skeleton (real Jinja templates are not
+            // interpreted by this profile).
+            let mut parts: Vec<Part<'_>> = vec![
+                Part::Control("bos"),
+                Part::Control("start"),
+                Part::Text("system"),
+                Part::Control("message"),
+                Part::Text(
+                    "You are an open source large language model trained by Meta Superintelligence Labs",
+                ),
+                Part::Control("eot"),
+            ];
             for message in messages {
-                parts.push(Part::Control("im_start"));
-                parts.push(Part::Text(role_label(message.role)));
+                parts.push(Part::Control("start"));
+                parts.push(Part::Text(match message.role {
+                    ChatRole::System => "system",
+                    ChatRole::User => "user",
+                    ChatRole::Assistant => "assistant",
+                }));
+                parts.push(Part::Control("message"));
                 parts.push(Part::Text(&message.content));
-                parts.push(Part::Control("im_end"));
-                parts.push(Part::Text("\n"));
+                parts.push(Part::Control("eot"));
             }
-            parts.push(Part::Control("im_start"));
-            parts.push(Part::Text("assistant\n"));
+            parts.push(Part::Control("start"));
+            parts.push(Part::Text("assistant"));
+            parts
         } else {
-            parts.extend(spec.prefix.iter().copied().map(Part::Control));
-            for message in messages {
-                let index = role_index(message.role);
-                parts.push(Part::Control(spec.open[index]));
-                parts.push(Part::Text(&message.content));
-                parts.push(Part::Control(spec.close[index]));
+            let spec = ChatSpec::for_profile(self.profile).ok_or_else(|| {
+                TokenizerError::UnsupportedTemplate(self.profile.label().to_owned())
+            })?;
+            let mut parts: Vec<Part<'_>> = Vec::new();
+            if self.chatml {
+                // ChatML (real Qwen GGUFs): `<|im_start|>role\n` + content +
+                // `<|im_end|>\n` per message; generation prompt ends with
+                // `<|im_start|>assistant\n`.
+                for message in messages {
+                    parts.push(Part::Control("im_start"));
+                    parts.push(Part::Text(role_label(message.role)));
+                    parts.push(Part::Text(&message.content));
+                    parts.push(Part::Control("im_end"));
+                    parts.push(Part::Text("\n"));
+                }
+                parts.push(Part::Control("im_start"));
+                parts.push(Part::Text("assistant\n"));
+            } else {
+                parts.extend(spec.prefix.iter().copied().map(Part::Control));
+                for message in messages {
+                    let index = role_index(message.role);
+                    parts.push(Part::Control(spec.open[index]));
+                    parts.push(Part::Text(&message.content));
+                    parts.push(Part::Control(spec.close[index]));
+                }
+                parts.extend(spec.suffix.iter().copied().map(Part::Control));
             }
-            parts.extend(spec.suffix.iter().copied().map(Part::Control));
-        }
+            parts
+        };
 
         let mut ids = Vec::new();
         let mut spans = Vec::new();
@@ -1098,7 +1164,9 @@ impl Tokenizer {
                 ByteBpe::pieces(&normalized, false)
             }
             PreTokenizer::Lfm2 => ByteBpe::pieces(text, true),
-            PreTokenizer::Unicode | PreTokenizer::Qwen35 => vec![text.to_owned()],
+            PreTokenizer::Unicode | PreTokenizer::Qwen35 | PreTokenizer::Llama4 => {
+                vec![text.to_owned()]
+            }
         }
     }
 

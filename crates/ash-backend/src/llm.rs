@@ -49,13 +49,19 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+pub mod muse_glimmer;
 pub mod qwen35;
 pub mod qwen4;
 
 /// Architectures [`AshLlmPipeline::load`] dispatches, derived from the
 /// loader consts it matches on. The server support verdict reads this;
 /// adding a family is one dispatch arm plus this list (pinned by test).
-pub const ASH_LLM_ARCHES: &[&str] = &[loader::ARCHITECTURE, qwen4::ARCHITECTURE];
+pub const ASH_LLM_ARCHES: &[&str] = &[
+    loader::ARCHITECTURE,
+    qwen4::ARCHITECTURE,
+    muse_glimmer::ARCHITECTURE,
+    muse_glimmer::CANONICAL_ARCHITECTURE,
+];
 pub mod recovery_harness;
 pub mod sampling;
 pub mod state;
@@ -72,6 +78,7 @@ struct Runtime {
 enum RuntimeModel {
     Qwen35(Box<Qwen35Model>),
     Qwen4(Box<Qwen4Model>),
+    MuseGlimmer(Box<muse_glimmer::MuseGlimmerModel>),
 }
 
 impl Runtime {
@@ -79,6 +86,9 @@ impl Runtime {
         match &self.model {
             RuntimeModel::Qwen35(model) => model.geometry.max_tokens,
             RuntimeModel::Qwen4(model) => model.geometry.max_tokens,
+            RuntimeModel::MuseGlimmer(model) => {
+                model.geometry.context.min(muse_glimmer::MAX_CONTEXT_TOKENS)
+            }
         }
     }
 
@@ -86,6 +96,7 @@ impl Runtime {
         match &self.model {
             RuntimeModel::Qwen35(model) => model.weights.embedding.len() / model.geometry.hidden,
             RuntimeModel::Qwen4(model) => model.weights.embedding.len() / model.geometry.hidden,
+            RuntimeModel::MuseGlimmer(model) => model.geometry.vocab,
         }
     }
 }
@@ -120,6 +131,10 @@ fn prefix_identity(runtime: &Runtime, options: AshLlmOptions) -> PrefixIdentity 
             qwen4::ARCHITECTURE.hash(&mut hasher);
             format!("{:?}", model.geometry).hash(&mut hasher);
         }
+        RuntimeModel::MuseGlimmer(model) => {
+            muse_glimmer::ARCHITECTURE.hash(&mut hasher);
+            format!("{:?}", model.geometry).hash(&mut hasher);
+        }
     }
     runtime.vocab().hash(&mut hasher);
     runtime.max_tokens().hash(&mut hasher);
@@ -132,6 +147,7 @@ fn prefix_identity(runtime: &Runtime, options: AshLlmOptions) -> PrefixIdentity 
 enum CachedState {
     Qwen35(Qwen35DenseState),
     Qwen4(Qwen4State),
+    MuseGlimmer(muse_glimmer::MuseGlimmerState),
 }
 
 impl CachedState {
@@ -140,6 +156,7 @@ impl CachedState {
         match self {
             Self::Qwen35(state) => state.len(),
             Self::Qwen4(state) => state.len(),
+            Self::MuseGlimmer(state) => state.len(),
         }
     }
 
@@ -148,6 +165,7 @@ impl CachedState {
         match self {
             Self::Qwen35(state) => state.bytes().map_err(|error| decode_error(&error)),
             Self::Qwen4(state) => state.bytes().map_err(|error| decode_error(&error)),
+            Self::MuseGlimmer(state) => Ok(u64::try_from(state.kv_bytes()).unwrap_or(u64::MAX)),
         }
     }
 }
@@ -447,6 +465,7 @@ impl<'a> PieceBuffer<'a> {
 pub(crate) enum Session {
     Qwen35(Box<Qwen35Session>),
     Qwen4(Box<Qwen4Session>),
+    MuseGlimmer(Box<MuseGlimmerSession>),
 }
 
 impl Session {
@@ -471,7 +490,7 @@ impl Session {
                     CachedState::Qwen35(state) => {
                         Some((state.clone(), reuse.prefix, reuse.logits.clone()))
                     }
-                    CachedState::Qwen4(_) => None,
+                    CachedState::Qwen4(_) | CachedState::MuseGlimmer(_) => None,
                 });
                 Qwen35Session::prefill(model, device, tokens, cancel, options, cached)
                     .map(|session| Self::Qwen35(Box::new(session)))
@@ -481,10 +500,20 @@ impl Session {
                     CachedState::Qwen4(state) => {
                         Some((state.clone(), reuse.prefix, reuse.logits.clone()))
                     }
-                    CachedState::Qwen35(_) => None,
+                    CachedState::Qwen35(_) | CachedState::MuseGlimmer(_) => None,
                 });
                 Qwen4Session::prefill(model, device, tokens, cancel, options, cached)
                     .map(|session| Self::Qwen4(Box::new(session)))
+            }
+            RuntimeModel::MuseGlimmer(model) => {
+                let cached = reuse.as_ref().and_then(|reuse| match &reuse.state {
+                    CachedState::MuseGlimmer(state) => {
+                        Some((state.clone(), reuse.prefix, reuse.logits.clone()))
+                    }
+                    CachedState::Qwen35(_) | CachedState::Qwen4(_) => None,
+                });
+                MuseGlimmerSession::prefill(model, device, tokens, cancel, cached)
+                    .map(|session| Self::MuseGlimmer(Box::new(session)))
             }
         }?;
         {
@@ -500,6 +529,12 @@ impl Session {
                     identity,
                     tokens,
                     CachedState::Qwen4(session.state.copy()),
+                    session.logits.clone(),
+                ),
+                Self::MuseGlimmer(session) => cache.put(
+                    identity,
+                    tokens,
+                    CachedState::MuseGlimmer(session.state.clone()),
                     session.logits.clone(),
                 ),
             }
@@ -520,6 +555,9 @@ impl Session {
             (Self::Qwen4(session), RuntimeModel::Qwen4(model)) => {
                 session.advance(token, model, cancel)
             }
+            (Self::MuseGlimmer(session), RuntimeModel::MuseGlimmer(model)) => {
+                session.advance(token, model, cancel)
+            }
             _ => Err(LlmError::Decode(
                 "session and model families disagree".to_owned(),
             )),
@@ -530,13 +568,14 @@ impl Session {
         match self {
             Self::Qwen35(session) => &session.logits,
             Self::Qwen4(session) => &session.logits,
+            Self::MuseGlimmer(session) => &session.logits,
         }
     }
 
     /// Speculative counters: drafted, accepted (`(0, 0)` without MTP).
     fn speculation(&self) -> (u32, u32) {
         match self {
-            Self::Qwen35(_) => (0, 0),
+            Self::Qwen35(_) | Self::MuseGlimmer(_) => (0, 0),
             Self::Qwen4(session) => session.speculation(),
         }
     }
@@ -881,13 +920,80 @@ impl Qwen4Session {
     }
 }
 
+/// Muse Glimmer dense reference state with its device-bound decoder primitives.
+pub(crate) struct MuseGlimmerSession {
+    state: muse_glimmer::MuseGlimmerState,
+    logits: Vec<f32>,
+    matmul: MatMul,
+    rms_norm: RmsNorm,
+    swiglu: SwiGlu,
+}
+
+impl MuseGlimmerSession {
+    fn prefill(
+        model: &muse_glimmer::MuseGlimmerModel,
+        device: &Arc<VulkanDevice>,
+        tokens: &[u32],
+        cancel: &RequestCancel,
+        cached: Option<(muse_glimmer::MuseGlimmerState, usize, Vec<f32>)>,
+    ) -> Result<Self, LlmError> {
+        let matmul =
+            MatMul::new(Arc::clone(device)).map_err(|error| LlmError::Decode(error.to_string()))?;
+        let rms_norm = RmsNorm::new(Arc::clone(device))
+            .map_err(|error| LlmError::Decode(error.to_string()))?;
+        let swiglu =
+            SwiGlu::new(Arc::clone(device)).map_err(|error| LlmError::Decode(error.to_string()))?;
+        let ops = muse_glimmer::MuseGlimmerOps {
+            matmul: &matmul,
+            rms_norm: &rms_norm,
+            swiglu: &swiglu,
+        };
+        let (mut state, start, logits) = cached.unwrap_or_else(|| {
+            (
+                muse_glimmer::MuseGlimmerState::new(&model.geometry),
+                0,
+                Vec::new(),
+            )
+        });
+        let logits = if start < tokens.len() {
+            muse_glimmer::decode_tokens(model, &ops, &mut state, &tokens[start..], cancel)?
+        } else {
+            logits
+        };
+        Ok(Self {
+            state,
+            logits,
+            matmul,
+            rms_norm,
+            swiglu,
+        })
+    }
+
+    fn advance(
+        &mut self,
+        token: u32,
+        model: &muse_glimmer::MuseGlimmerModel,
+        cancel: &RequestCancel,
+    ) -> Result<(), LlmError> {
+        let ops = muse_glimmer::MuseGlimmerOps {
+            matmul: &self.matmul,
+            rms_norm: &self.rms_norm,
+            swiglu: &self.swiglu,
+        };
+        self.logits = muse_glimmer::decode_tokens(model, &ops, &mut self.state, &[token], cancel)?;
+        Ok(())
+    }
+}
+
 impl AshLlmPipeline {
-    /// Load a `qwen35` or `qwen4exp` GGUF bundle and bind the execution device.
+    /// Load a `qwen35`, `qwen4exp` or `muse-glimmer` GGUF bundle and bind the
+    /// execution device.
     ///
     /// # Errors
     ///
     /// [`LlmError::Load`] for an unknown `general.architecture` or any loader
-    /// rejection (see [`qwen35::loader::load`] and [`qwen4::loader::load`]).
+    /// rejection (see [`qwen35::loader::load`], [`qwen4::loader::load`] and
+    /// [`muse_glimmer::load`]).
     pub fn load(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
         let map = GgufMap::read(path)
             .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
@@ -902,12 +1008,17 @@ impl AshLlmPipeline {
                 let tokenizer = qwen4::loader::read_tokenizer(&map, path)?;
                 (RuntimeModel::Qwen4(Box::new(model)), tokenizer)
             }
+            muse_glimmer::ARCHITECTURE | muse_glimmer::CANONICAL_ARCHITECTURE => {
+                let (model, tokenizer) = muse_glimmer::load(path)?;
+                (RuntimeModel::MuseGlimmer(Box::new(model)), tokenizer)
+            }
             other => {
                 return Err(LlmError::Load(format!(
-                    "ash-llm {}: architecture '{other}' is not '{}' or '{}'",
+                    "ash-llm {}: architecture '{other}' is not '{}', '{}' or '{}'",
                     path.display(),
                     loader::ARCHITECTURE,
-                    qwen4::ARCHITECTURE
+                    qwen4::ARCHITECTURE,
+                    muse_glimmer::ARCHITECTURE
                 )));
             }
         };
@@ -1311,7 +1422,7 @@ const _: () = {
 mod tests {
     use super::{
         ASH_LLM_ARCHES, AshLlmOptions, CachedState, PrefixCache, PrefixEntry, PrefixIdentity,
-        Qwen4Session,
+        Qwen4Session, muse_glimmer,
     };
     use crate::llm::qwen4::{self, Qwen4State, loader::Qwen4Model};
     use crate::llm::qwen35::Qwen35KvDtype;
@@ -1324,6 +1435,8 @@ mod tests {
             &[
                 crate::llm::qwen35::loader::ARCHITECTURE,
                 qwen4::ARCHITECTURE,
+                muse_glimmer::ARCHITECTURE,
+                muse_glimmer::CANONICAL_ARCHITECTURE,
             ]
         );
     }
