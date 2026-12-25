@@ -372,6 +372,21 @@ pub(crate) fn dense_ffn(
     matvec(matmul, &d.down, &act)
 }
 
+// ponytail: experts are decoded to dense f32 per token, so uploading 560 rhs
+// matrices (~7 GiB) to Vulkan per token costs more than the dot product itself.
+// Same sequential inner accumulation as matmul.comp; revisit with resident
+// quantized experts if this path becomes throughput-critical.
+fn vec_mat(lhs: &[f32], rhs: &[f32], cols: usize) -> Vec<f32> {
+    let mut out = vec![0.0; cols];
+    for (i, &a) in lhs.iter().enumerate() {
+        let row = &rhs[i * cols..(i + 1) * cols];
+        for (acc, &b) in out.iter_mut().zip(row) {
+            *acc += a * b;
+        }
+    }
+    out
+}
+
 fn moe_forward(
     m: &MoeWeights,
     x: &[f32],
@@ -392,16 +407,12 @@ fn moe_forward(
     let mut accum = vec![0.0; g.moe_latent];
     for &(expert, weight) in &selected {
         let (up_rhs, down_rhs) = m.experts.read(expert)?;
-        let up = matmul
-            .run(&latent, &up_rhs, 1, g.moe_latent, g.expert_ffn)
-            .map_err(|error| decode_error(format!("expert {expert} up: {error}")))?;
+        let up = vec_mat(&latent, &up_rhs, g.expert_ffn);
         let act: Vec<f32> = up
             .iter()
             .map(|&value| relu_sqr_value(value, g.relu_clamp))
             .collect();
-        let out = matmul
-            .run(&act, &down_rhs, 1, g.expert_ffn, g.moe_latent)
-            .map_err(|error| decode_error(format!("expert {expert} down: {error}")))?;
+        let out = vec_mat(&act, &down_rhs, g.moe_latent);
         for (acc, &value) in accum.iter_mut().zip(&out) {
             *acc += weight * value;
         }
