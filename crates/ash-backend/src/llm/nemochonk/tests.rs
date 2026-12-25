@@ -4,6 +4,7 @@
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::excessive_precision,
     clippy::many_single_char_names,
     clippy::needless_pass_by_value,
     clippy::too_many_lines,
@@ -513,4 +514,220 @@ fn tekken_num3_split_and_chat_rendering() {
             .is_err()
     );
     fs::remove_dir_all(&base).ok();
+}
+// ── Upstream 80ca635e per-block golden invariants ────────────────────────
+// Expected values were computed independently in Python f64 directly from
+// upstream `src/models/nemochonk.cpp`, `src/models/models.h::build_gdn_l2_norm`,
+// `ggml/src/ggml-cpu/ops.cpp::gated_delta_net`, `src/llama-graph.cpp` MoE
+// routing and `src/llama-vocab.cpp:464` tekken-num3 regex. They are NOT
+// recorded from Ash output.
+
+use super::forward::{
+    gdp_delta_steps, hc_read, hc_write, l2_norm, moe_route, mqa_attend, relu_sqr_value,
+};
+use super::loader::DenseWeight;
+use crate::matmul::MatMul;
+
+fn assert_close(actual: &[f32], expected: &[f32], tol: f32, label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label}: length");
+    for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (a - e).abs() <= tol,
+            "{label}[{i}]: got {a}, upstream reference {e} (tol {tol})"
+        );
+    }
+}
+
+#[test]
+fn gdp_delta_rule_r3_matches_upstream_reference() {
+    // build_gdn_l2_norm(x, 1e-6) = x / sqrt(sum(x^2) + eps).
+    assert_close(
+        &l2_norm(&[1.0, 2.0, 3.0, 4.0], 1e-6),
+        &[0.182_574_183, 0.365_148_366, 0.547_722_548, 0.730_296_731],
+        1e-6,
+        "gdn_l2_norm",
+    );
+
+    let (dh, dv, h, r) = (4, 2, 1, 3);
+    let mut mixed = vec![1.0, 2.0, 3.0, 4.0]; // q pre-norm
+    for row in [
+        [0.4, 0.9, -0.2, 0.6],
+        [-0.5, 0.3, 0.8, -0.1],
+        [0.2, -0.7, 0.5, 0.4],
+    ] {
+        mixed.extend_from_slice(&row); // k pre-norm (r=3 Householder steps)
+    }
+    for row in [[0.3, -0.6], [0.9, 0.1], [-0.4, 0.7]] {
+        mixed.extend_from_slice(&row); // v step targets
+    }
+    let q_l2 = l2_norm(&mixed[..h * dh], 1e-6);
+    // Upstream state layout S[i][j]; Ash stores transposed M[j*dh + i] = S[i][j].
+    let mut state = vec![0.0; h * dh * dh];
+    for i in 0..dh {
+        for j in 0..dh {
+            state[j * dh + i] = (i + 1) as f32 * 0.13 - (j + 1) as f32 * 0.07;
+        }
+    }
+    let out = gdp_delta_steps(
+        &mut state,
+        dh,
+        dv,
+        h,
+        r,
+        &q_l2,
+        &mixed,
+        &[-1.1, 0.0, 1.1],
+        &[-0.6],
+        &[0.3],
+        &[0.25],
+    );
+    assert_close(&out, &[0.312_961_085, 0.224_789_175], 2e-4, "gdp_delta_out");
+    assert_close(
+        &state,
+        &[
+            -0.231_358_477,
+            0.693_281_302,
+            0.409_706_304,
+            0.260_998_484,
+            0.004_332_972,
+            -0.281_853_698,
+            0.418_932_484,
+            0.441_254_762,
+            -0.086_843_647,
+            0.106_330_668,
+            0.055_239_012,
+            0.282_962_896,
+            -0.161_790_649,
+            0.031_951_308,
+            0.004_072_900,
+            0.228_463_931,
+        ],
+        2e-4,
+        "gdp_delta_state",
+    );
+}
+
+#[test]
+fn mqa_dense_causal_matches_upstream_reference() {
+    // Upstream build_indexer_mask returns nullptr when n_kv <= indexer_top_k;
+    // Ash caps KV at MAX_KV_TOKENS == indexer_top_k == 2048.
+    assert_eq!(super::admit::MAX_CONTEXT_TOKENS, 2048);
+    let q = [0.3, -0.5, 0.8, -0.2, 0.4, 0.7];
+    let keys = [0.1, 0.6, -0.3, 0.7, -0.2, 0.5, -0.4, 0.3, 0.9];
+    let values = [0.5, -0.1, 0.2, 0.8, -0.6, 0.4];
+    assert_close(
+        &mqa_attend(&q, &keys, &values, 3, 2, 1, 3, 2),
+        &[-0.029_365_520, 0.464_877_781, -0.067_699_027, 0.380_609_123],
+        1e-5,
+        "mqa_attn_out",
+    );
+}
+
+#[test]
+fn moe_sigmoid_routing_and_relu_sqr_match_upstream_reference() {
+    let selected = moe_route(
+        &[0.4, -0.2, 1.1, 0.7, -0.9, 2.0],
+        &[0.05, -0.1, 0.0, 0.08, -0.02, 0.03],
+        3,
+        true,
+        3.16,
+    );
+    assert_eq!(
+        selected.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+        [5, 2, 3]
+    );
+    assert_close(
+        &selected.iter().map(|&(_, w)| w).collect::<Vec<_>>(),
+        &[1.210_535_989, 1.031_130_645, 0.918_333_366],
+        1e-5,
+        "moe_weights",
+    );
+    let act: Vec<f32> = [-2.0, 0.0, 3.0, 20.0]
+        .iter()
+        .map(|&v| relu_sqr_value(v, 16.0))
+        .collect();
+    assert_close(&act, &[0.0, 0.0, 9.0, 256.0], 1e-6, "relu_sqr_clamp");
+}
+
+#[test]
+fn hyper_connections_match_upstream_reference() {
+    let mut streams = vec![
+        vec![0.1, -0.2, 0.3, 0.4],
+        vec![-0.5, 0.6, -0.7, 0.8],
+        vec![0.9, -0.1, 0.2, -0.3],
+    ];
+    let cur = hc_read(&streams, &[0.4, -0.3, 0.5], &[1.1, 0.9, 1.2, 0.8], 1e-5);
+    assert_close(
+        &cur,
+        &[1.632_865_775, -0.647_115_840, 1.196_816_392, -0.426_771_737],
+        1e-5,
+        "hc_read",
+    );
+    hc_write(
+        &mut streams,
+        &[0.2, -0.1, 0.3, 0.4, 0.5, -0.2, -0.3, 0.1, 0.6],
+        &[0.7, -0.4, 0.2],
+        &[0.5, -0.8, 0.3, 0.9],
+    );
+    assert_close(
+        &streams.iter().flatten().copied().collect::<Vec<_>>(),
+        &[
+            0.69, -0.69, 0.40, 0.54, -0.59, 0.56, -0.39, 0.26, 0.56, -0.10, 0.02, -0.04,
+        ],
+        1e-5,
+        "hc_write",
+    );
+}
+
+#[test]
+fn dense_relu_sqr_ffn_matches_upstream_reference() {
+    let device = Arc::new(VulkanDevice::headless().expect("Vulkan device"));
+    let matmul = MatMul::new(Arc::clone(&device)).expect("matmul");
+    let up = DenseWeight::from_f32(
+        vec![
+            0.1, -0.2, 0.3, 0.4, -0.5, 0.6, -0.3, 0.5, -0.1, 0.2, 0.7, -0.4, 0.6, 0.2, -0.4, -0.3,
+            0.1, 0.8, -0.2, 0.4, 0.5, -0.6, 0.3, -0.1,
+        ],
+        4,
+        6,
+    );
+    let down = DenseWeight::from_f32(
+        vec![
+            0.2, -0.1, 0.4, 0.3, -0.5, 0.6, -0.2, 0.1, 0.3, 0.2, -0.4, 0.7, -0.1, 0.5, 0.3, -0.6,
+            0.4, -0.3, 0.2, 0.5, -0.2, 0.1, 0.6, -0.4,
+        ],
+        6,
+        4,
+    );
+    let h = up.run(&matmul, &[0.2, -0.4, 0.6, -0.1], 1).expect("up");
+    let act: Vec<f32> = h.iter().map(|&v| relu_sqr_value(v, 16.0)).collect();
+    let out = down.run(&matmul, &act, 1).expect("down");
+    assert_close(
+        &out,
+        &[-0.0645, 0.03225, 0.4639, -0.15604],
+        1e-5,
+        "dense_ffn",
+    );
+}
+
+#[test]
+fn tekken_num3_pretokenizer_matches_upstream_regex_golden() {
+    let cases = [
+        ("HelloWorld", vec!["Hello", "World"]),
+        ("1234567", vec!["1", "234", "567"]),
+        ("  foo_bar  42", vec![" ", " foo", "_bar", " ", " ", "42"]),
+        ("HTTPServer2\n", vec!["HTTPServer", "2", "\n"]),
+        ("a  b", vec!["a", " ", " b"]),
+        ("   ", vec!["   "]),
+        ("!?/x", vec!["!?/", "x"]),
+    ];
+    for (text, expected) in cases {
+        let pieces: Vec<&str> = tekken_num3::split(text)
+            .iter()
+            .map(|range| &text[range.clone()])
+            .collect();
+        assert_eq!(pieces, expected, "tekken-num3 pre-tokenizer for {text:?}");
+    }
+    // This is pre-tokenizer parity only; full llama.cpp tokenizer parity is
+    // NOT claimed (no upstream llama.cpp nemochonk reference run locally).
 }

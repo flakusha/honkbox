@@ -66,10 +66,15 @@ fn plain_rmsnorm(values: &[f32], eps: f32) -> Vec<f32> {
 }
 
 /// `build_gdn_l2_norm`: `x / sqrt(sum(x^2) + eps)`.
-fn l2_norm(values: &[f32], eps: f32) -> Vec<f32> {
+pub(crate) fn l2_norm(values: &[f32], eps: f32) -> Vec<f32> {
     let sum: f32 = values.iter().map(|&value| value * value).sum();
     let scale = 1.0 / (sum + eps).sqrt();
     values.iter().map(|&value| value * scale).collect()
+}
+
+#[must_use]
+pub(crate) fn relu_sqr_value(value: f32, clamp: f32) -> f32 {
+    value.clamp(0.0, clamp).powi(2)
 }
 
 fn matvec(matmul: &MatMul, weight: &DenseWeight, lhs: &[f32]) -> Result<Vec<f32>, LlmError> {
@@ -282,49 +287,19 @@ impl NemochonkSession {
         let q_l2 = l2_norm(&mixed[..d], g.norm_eps);
         let alpha = matvec(matmul, &w.ssm_alpha, x)?;
         let beta_raw = matvec(matmul, &w.ssm_beta, x)?;
-        let scale = 1.0 / (dh as f32).sqrt();
-        let state = &mut self.gdp_state[index];
-        let mut out = vec![0.0; v];
-        for step in 0..r {
-            for group in 0..h {
-                let k_start = d + step * d + group * dh;
-                let k_step = l2_norm(&mixed[k_start..k_start + dh], g.norm_eps);
-                let v_start = d + r * d + step * v + group * dv;
-                let v_step = &mixed[v_start..v_start + dv];
-                let beta = sigmoid(beta_raw[step * h + group]);
-                let g_step = if step == r - 1 {
-                    softplus(alpha[group] + w.ssm_dt_b[group]) * w.ssm_a[group]
-                } else {
-                    0.0
-                };
-                let s = &mut state[group * dh * dh..(group + 1) * dh * dh];
-                let decay = g_step.exp();
-                for value in s.iter_mut() {
-                    *value *= decay;
-                }
-                for j in 0..dh {
-                    let row = &mut s[j * dh..(j + 1) * dh];
-                    let dot: f32 = row.iter().zip(&k_step).map(|(&a, &b)| a * b).sum();
-                    let target = if j < dv { v_step[j] } else { 0.0 };
-                    let delta = (target - dot) * beta;
-                    for (a, &b) in row.iter_mut().zip(&k_step) {
-                        *a += delta * b;
-                    }
-                }
-                if step == r - 1 {
-                    let q_step = &q_l2[group * dh..(group + 1) * dh];
-                    let out_group = &mut out[group * dv..(group + 1) * dv];
-                    for (j, slot) in out_group.iter_mut().enumerate() {
-                        let dot: f32 = s[j * dh..(j + 1) * dh]
-                            .iter()
-                            .zip(q_step)
-                            .map(|(&a, &b)| a * b)
-                            .sum();
-                        *slot = dot * scale;
-                    }
-                }
-            }
-        }
+        let mut out = gdp_delta_steps(
+            &mut self.gdp_state[index],
+            dh,
+            dv,
+            h,
+            r,
+            &q_l2,
+            &mixed,
+            &beta_raw,
+            &alpha,
+            &w.ssm_dt_b,
+            &w.ssm_a,
+        );
         let gate = matvec(matmul, &w.attn_gate, x)?;
         for (value, &gain) in out.iter_mut().zip(&gate) {
             *value *= silu(gain);
@@ -354,32 +329,12 @@ impl NemochonkSession {
         let slot = &mut self.mqa_kv[index];
         push_kv(slot, &k, &v, head_k, super::loader::MAX_KV_TOKENS);
         let len = self.kv_len + 1;
-        let scale = 1.0 / (head_k as f32).sqrt();
-        let mut attn_out = vec![0.0; qh * head_v];
-        for head in 0..qh {
-            let kv_head = head % kv;
-            let q_slice = &q[head * head_k..(head + 1) * head_k];
-            let mut scores = Vec::with_capacity(len);
-            for token in 0..len {
-                let k_slice = &slot.0[token * (kv * head_k) + kv_head * head_k
-                    ..token * (kv * head_k) + (kv_head + 1) * head_k];
-                let dot: f32 = q_slice.iter().zip(k_slice).map(|(&a, &b)| a * b).sum();
-                scores.push(dot * scale);
-            }
-            let probs = softmax(&scores);
-            for (token, &weight) in probs.iter().enumerate() {
-                let v_start = token * (kv * head_v) + kv_head * head_v;
-                let dst = &mut attn_out[head * head_v..(head + 1) * head_v];
-                for (out, &value) in dst.iter_mut().zip(&slot.1[v_start..v_start + head_v]) {
-                    *out += weight * value;
-                }
-            }
-        }
+        let attn_out = mqa_attend(&q, &slot.0, &slot.1, len, qh, kv, head_k, head_v);
         matvec(matmul, &w.attn_output, &attn_out)
     }
 }
 
-fn hc_read(streams: &[Vec<f32>], weights: &[f32], norm: &[f32], eps: f32) -> Vec<f32> {
+pub(crate) fn hc_read(streams: &[Vec<f32>], weights: &[f32], norm: &[f32], eps: f32) -> Vec<f32> {
     let hidden = norm.len();
     let mut sum = vec![0.0; hidden];
     for (stream, &gain) in streams.iter().zip(weights) {
@@ -390,7 +345,7 @@ fn hc_read(streams: &[Vec<f32>], weights: &[f32], norm: &[f32], eps: f32) -> Vec
     rmsnorm(&sum, norm, eps)
 }
 
-fn hc_write(streams: &mut [Vec<f32>], mix: &[f32], weights: &[f32], update: &[f32]) {
+pub(crate) fn hc_write(streams: &mut [Vec<f32>], mix: &[f32], weights: &[f32], update: &[f32]) {
     let hc = streams.len();
     let old = streams.to_vec();
     for (s, stream) in streams.iter_mut().enumerate() {
@@ -403,7 +358,7 @@ fn hc_write(streams: &mut [Vec<f32>], mix: &[f32], weights: &[f32], update: &[f3
     }
 }
 
-fn dense_ffn(
+pub(crate) fn dense_ffn(
     d: &super::loader::DenseFfnWeights,
     x: &[f32],
     g: &Geometry,
@@ -412,7 +367,7 @@ fn dense_ffn(
     let up = matvec(matmul, &d.up, x)?;
     let act: Vec<f32> = up
         .iter()
-        .map(|&value| value.clamp(0.0, g.relu_clamp).powi(2))
+        .map(|&value| relu_sqr_value(value, g.relu_clamp))
         .collect();
     matvec(matmul, &d.down, &act)
 }
@@ -426,35 +381,23 @@ fn moe_forward(
 ) -> Result<Vec<f32>, LlmError> {
     let routed = routed.ok_or_else(|| decode_error("MoE layer without hc_moe_read shortcut"))?;
     let logits = matvec(matmul, &m.ffn_gate_inp, routed)?;
-    let probs: Vec<f32> = logits.iter().map(|&value| sigmoid(value)).collect();
-    let mut scored: Vec<(usize, f32)> = probs
-        .iter()
-        .zip(&m.exp_probs_b)
-        .enumerate()
-        .map(|(expert, (&prob, &bias))| (expert, prob + bias))
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let selected = &scored[..g.n_expert_used];
-    let mut weights: Vec<f32> = selected.iter().map(|&(expert, _)| probs[expert]).collect();
-    if g.expert_weights_norm {
-        let sum = weights.iter().sum::<f32>().max(6.103_515_6e-5);
-        for weight in &mut weights {
-            *weight /= sum;
-        }
-    }
-    for weight in &mut weights {
-        *weight *= g.expert_weights_scale;
-    }
+    let selected = moe_route(
+        &logits,
+        &m.exp_probs_b,
+        g.n_expert_used,
+        g.expert_weights_norm,
+        g.expert_weights_scale,
+    );
     let latent = matvec(matmul, &m.ffn_latent_down, routed)?;
     let mut accum = vec![0.0; g.moe_latent];
-    for (&(expert, _), &weight) in selected.iter().zip(&weights) {
+    for &(expert, weight) in &selected {
         let (up_rhs, down_rhs) = m.experts.read(expert)?;
         let up = matmul
             .run(&latent, &up_rhs, 1, g.moe_latent, g.expert_ffn)
             .map_err(|error| decode_error(format!("expert {expert} up: {error}")))?;
         let act: Vec<f32> = up
             .iter()
-            .map(|&value| value.clamp(0.0, g.relu_clamp).powi(2))
+            .map(|&value| relu_sqr_value(value, g.relu_clamp))
             .collect();
         let out = matmul
             .run(&act, &down_rhs, 1, g.expert_ffn, g.moe_latent)
@@ -471,11 +414,146 @@ fn moe_forward(
     let shared_up = matvec(matmul, &m.up_shexp, x)?;
     let shared_act: Vec<f32> = shared_up
         .iter()
-        .map(|&value| value.clamp(0.0, g.relu_clamp).powi(2))
+        .map(|&value| relu_sqr_value(value, g.relu_clamp))
         .collect();
     let mut shared_out = matvec(matmul, &m.down_shexp, &shared_act)?;
     for (out, &value) in shared_out.iter_mut().zip(&routed_out) {
         *out += value;
     }
     Ok(shared_out)
+}
+/// One token's `r` Householder delta-rule steps, matching upstream
+/// `nemochonk.cpp::build_gdp` + `ggml_gated_delta_net_ext` (`state` is
+/// transposed `M[j*dh + i] = S[i][j]`; decay applies on the last update).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gdp_delta_steps(
+    state: &mut [f32],
+    dh: usize,
+    dv: usize,
+    h: usize,
+    r: usize,
+    q_l2: &[f32],
+    mixed: &[f32],
+    beta_raw: &[f32],
+    alpha: &[f32],
+    dt_b: &[f32],
+    ssm_a: &[f32],
+) -> Vec<f32> {
+    let d = h * dh;
+    let v = h * dv;
+    let scale = 1.0 / (dh as f32).sqrt();
+    let mut out = vec![0.0; v];
+    for step in 0..r {
+        for group in 0..h {
+            let k_start = d + step * d + group * dh;
+            let k_step = l2_norm(&mixed[k_start..k_start + dh], 1e-6);
+            let v_start = d + r * d + step * v + group * dv;
+            let v_step = &mixed[v_start..v_start + dv];
+            let beta = sigmoid(beta_raw[step * h + group]);
+            let g_step = if step == r - 1 {
+                softplus(alpha[group] + dt_b[group]) * ssm_a[group]
+            } else {
+                0.0
+            };
+            let s = &mut state[group * dh * dh..(group + 1) * dh * dh];
+            let decay = g_step.exp();
+            for value in s.iter_mut() {
+                *value *= decay;
+            }
+            for j in 0..dh {
+                let row = &mut s[j * dh..(j + 1) * dh];
+                let dot: f32 = row.iter().zip(&k_step).map(|(&a, &b)| a * b).sum();
+                let target = if j < dv { v_step[j] } else { 0.0 };
+                let delta = (target - dot) * beta;
+                for (a, &b) in row.iter_mut().zip(&k_step) {
+                    *a += delta * b;
+                }
+            }
+            if step == r - 1 {
+                let q_step = &q_l2[group * dh..(group + 1) * dh];
+                let out_group = &mut out[group * dv..(group + 1) * dv];
+                for (j, slot) in out_group.iter_mut().enumerate() {
+                    let dot: f32 = s[j * dh..(j + 1) * dh]
+                        .iter()
+                        .zip(q_step)
+                        .map(|(&a, &b)| a * b)
+                        .sum();
+                    *slot = dot * scale;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Dense causal MQA over the KV ring (upstream `build_indexer_mask` returns a
+/// null mask whenever `n_kv <= indexer_top_k`; Ash caps KV at 2048 == top_k).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mqa_attend(
+    q: &[f32],
+    keys: &[f32],
+    values: &[f32],
+    len: usize,
+    qh: usize,
+    kv: usize,
+    head_k: usize,
+    head_v: usize,
+) -> Vec<f32> {
+    let scale = 1.0 / (head_k as f32).sqrt();
+    let mut attn_out = vec![0.0; qh * head_v];
+    for head in 0..qh {
+        let kv_head = head % kv;
+        let q_slice = &q[head * head_k..(head + 1) * head_k];
+        let mut scores = Vec::with_capacity(len);
+        for token in 0..len {
+            let k_slice = &keys[token * (kv * head_k) + kv_head * head_k
+                ..token * (kv * head_k) + (kv_head + 1) * head_k];
+            let dot: f32 = q_slice.iter().zip(k_slice).map(|(&a, &b)| a * b).sum();
+            scores.push(dot * scale);
+        }
+        let probs = softmax(&scores);
+        for (token, &weight) in probs.iter().enumerate() {
+            let v_start = token * (kv * head_v) + kv_head * head_v;
+            let dst = &mut attn_out[head * head_v..(head + 1) * head_v];
+            for (out, &value) in dst.iter_mut().zip(&values[v_start..v_start + head_v]) {
+                *out += weight * value;
+            }
+        }
+    }
+    attn_out
+}
+
+/// Latent sigmoid MoE routing: `probs = sigmoid(logits)`, top-`n_used` by
+/// `probs + bias`, renormalise raw `probs` (clamped sum), then `scale`.
+pub(crate) fn moe_route(
+    logits: &[f32],
+    bias: &[f32],
+    n_used: usize,
+    norm: bool,
+    scale: f32,
+) -> Vec<(usize, f32)> {
+    let probs: Vec<f32> = logits.iter().map(|&value| sigmoid(value)).collect();
+    let mut scored: Vec<(usize, f32)> = probs
+        .iter()
+        .zip(bias)
+        .enumerate()
+        .map(|(expert, (&prob, &b))| (expert, prob + b))
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let selected = &scored[..n_used];
+    let mut weights: Vec<f32> = selected.iter().map(|&(expert, _)| probs[expert]).collect();
+    if norm {
+        let sum = weights.iter().sum::<f32>().max(6.103_515_6e-5);
+        for weight in &mut weights {
+            *weight /= sum;
+        }
+    }
+    for weight in &mut weights {
+        *weight *= scale;
+    }
+    selected
+        .iter()
+        .map(|&(expert, _)| expert)
+        .zip(weights)
+        .collect()
 }

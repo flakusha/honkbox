@@ -134,6 +134,16 @@ impl DenseWeight {
             .map_err(|error| LlmError::Load(format!("ash-llm nemochonk matmul: {error}")))
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_f32(values: Vec<f32>, inner: usize, cols: usize) -> Self {
+        Self {
+            inner,
+            cols,
+            values,
+            prepared: None,
+        }
+    }
+
     fn host_bytes(&self) -> usize {
         self.values.len() * 4
     }
