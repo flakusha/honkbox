@@ -1292,16 +1292,16 @@ async fn cancel_mid_stream_deletes_sidecars() {
     mgr.cancel(&accepted.id).expect("cancel");
     let state = wait_state(&mgr, &accepted.id, |s| s == &DownloadStatus::Cancelled).await;
     assert_eq!(state.state, DownloadStatus::Cancelled);
-    // Cleanup is task-side (the handler only marks cancelled): wait for the
-    // sidecar deletion at the task's chunk boundary.
+    // Cleanup is task-side (the handler only marks cancelled): wait for both
+    // sidecar deletions at the task's chunk boundary.
     for _ in 0..250 {
-        if !with_part(&target).exists() {
+        if !with_part(&target).exists() && !with_meta(&target).exists() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(!with_part(&target).exists(), "cancel deletes .part");
-    assert!(!with_meta(&target).exists());
+    assert!(!with_meta(&target).exists(), "cancel deletes .meta");
     assert!(!target.exists());
     // Terminal: a second cancel conflicts.
     assert_eq!(
