@@ -1309,8 +1309,8 @@ fn fetch_auth(seen: &[(String, Option<String>)]) -> Option<String> {
 /// header at all).
 #[tokio::test]
 async fn token_precedence_request_beats_default_beats_anonymous() {
-    const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_DEFAULT";
-    const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_REQUEST";
+    const DEFAULT_ENV: &str = "HONKBOX_DL_PRECEDENCE_HF_DEFAULT";
+    const REQUEST_ENV: &str = "HONKBOX_DL_PRECEDENCE_HF_REQUEST";
     let root = temp_root("precedence");
     let _default_guard = TokenEnvGuard::set(DEFAULT_ENV, "operator-default-value");
     let _request_guard = TokenEnvGuard::set(REQUEST_ENV, "request-token-value");
