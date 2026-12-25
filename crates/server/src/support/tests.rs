@@ -307,3 +307,23 @@ fn from_cfg_ash_tables_match_compiled_facts() {
         );
     }
 }
+
+/// Regression: vendor/canonical Inkling arch spellings must canonicalize to
+/// the Ash dispatch architecture so `input_of`/`verdict` (and CLI readiness)
+/// advertises `ash-llm` without claiming `measured`.
+#[cfg(feature = "ash-llm")]
+#[test]
+fn inkling_vendor_spellings_admit_ash_llm_in_verdict() {
+    let compiled = CompiledSet::from_cfg();
+    let dtypes = [0, 8, 30, 40];
+    for raw in ["inkling2_loop", "inkling2-loop"] {
+        let family = honkbox_registry::canonical_family_id(raw).expect("known arch");
+        assert_eq!(family, "inkling2_loop", "{raw}");
+        assert!(compiled.ash_llm_arches.contains(&family), "{raw}");
+        let verdict = verdict(
+            &input(ModelKind::Llm, Some(family), Some(8), true, &dtypes),
+            &compiled,
+        );
+        check(&verdict, SupportState::Supported, &["ash-llm", "llama-cpp"]);
+    }
+}

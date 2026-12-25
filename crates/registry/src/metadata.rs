@@ -368,10 +368,11 @@ pub fn canonical_family_id(raw: &str) -> Option<&'static str> {
         "lfm2moe" => "lfm2moe",
         "lfm3" => "lfm3",
         // Vendor `llama-arch.cpp` spells two of these `muse-glimmer` /
-        // `inkling2_loop`; accept both spellings, id stays Appendix B's.
+        // `inkling2-loop`; accept all spellings, canonical ids match the
+        // Ash dispatch architectures (`muse_glimmer`, `inkling2_loop`).
         "muse_glimmer" | "muse-glimmer" => "muse_glimmer",
         "inkling2" => "inkling2",
-        "inkling2-loop" | "inkling2_loop" => "inkling2-loop",
+        "inkling2-loop" | "inkling2_loop" => "inkling2_loop",
         "nemochonk" => "nemochonk",
         "deepseek2" => "deepseek2",
         "phi3" => "phi3",

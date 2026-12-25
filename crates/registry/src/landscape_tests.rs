@@ -370,7 +370,7 @@ fn assert_inkling2_header_keys(header: &GgufHeader, arch: &str) {
 /// (sha256 `e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3`,
 /// `.tmp/intercom/SPEC-step1-i-l1-nano-2026-12-25.md`): all three vendor /
 /// canonical spellings classify as an LLM through the generic GGUF path,
-/// with `family_id` normalizing to `inkling2` or `inkling2-loop`
+/// with `family_id` normalizing to `inkling2` or `inkling2_loop`
 /// (`metadata.rs:373-374`). Array-valued `<arch>.*` keys stay uncaptured by
 /// the scalar-only geometry probe.
 #[test]
@@ -409,7 +409,7 @@ fn inkling2_fixture_classifies_as_llm_with_canonical_family() {
         let expected_family = if arch == "inkling2" {
             Some("inkling2")
         } else {
-            Some("inkling2-loop")
+            Some("inkling2_loop")
         };
         assert_eq!(
             entry.metadata.as_ref().map(ModelFileMetadata::family_id),

@@ -431,15 +431,18 @@ fn family_normalization_case_whitespace_and_unknown() {
         gguf_file_meta(Some("muse_glimmer"), None).family_id(),
         Some("muse_glimmer")
     );
-    // Vendor spellings (`muse-glimmer`, `inkling2_loop`) map to the same ids.
+    // Vendor spellings map to the Ash dispatch architectures.
     assert_eq!(
         gguf_file_meta(Some("muse-glimmer"), None).family_id(),
         Some("muse_glimmer")
     );
-    assert_eq!(
-        gguf_file_meta(Some("inkling2_loop"), None).family_id(),
-        Some("inkling2-loop")
-    );
+    for spelling in ["inkling2-loop", "inkling2_loop"] {
+        assert_eq!(
+            gguf_file_meta(Some(spelling), None).family_id(),
+            Some("inkling2_loop"),
+            "{spelling}"
+        );
+    }
     let unknown = gguf_file_meta(Some("mistral5"), None);
     assert_eq!(unknown.family_id(), None);
     assert_eq!(unknown.arch_raw(), Some("mistral5"));
