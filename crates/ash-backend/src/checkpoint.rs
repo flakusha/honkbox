@@ -26,8 +26,9 @@ pub use imatrix::{
 };
 pub use sparse_rows::SparseRows;
 
-/// Safetensors header cap, same bound as the catalog probe.
-const MAX_HEADER: u64 = 16 * 1024 * 1024;
+/// Safetensors header cap and GGUF prologue budget (bounded; 262k-token
+/// vocabularies plus ~532k BPE merges exceed 16 MiB).
+const MAX_HEADER: u64 = 64 * 1024 * 1024;
 
 /// Map one diffusers-style model-spec key to its original SD 1.5 checkpoint
 /// name. Mirrors the subset of vendored stable-diffusion.cpp

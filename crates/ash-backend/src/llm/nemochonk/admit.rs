@@ -7,6 +7,8 @@
 //! dtype, geometry variant or tokenizer tag is refused by name via
 //! [`LlmError::Load`]. No weights are materialized here.
 
+// Model dimensions are bounded by admission; upstream GDP math uses d/v/r/k/h.
+#![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 use crate::checkpoint::{GgufMap, GgufTensor, GgufType, GgufValue};
 use honkbox_llm_worker::LlmError;
 use std::collections::HashSet;
@@ -96,12 +98,12 @@ impl Geometry {
         self.ssm_group_count * 64
     }
 
-    /// Depthwise conv1d channel count of a GDP layer.
+    /// Depthwise conv1d channel count of a GDP layer (`d + r * (d + v)`).
     #[must_use]
     pub fn gdp_channels(&self) -> usize {
         let d = self.gdp_d();
         let v = self.gdp_v();
-        self.ssm_group_count * (d + self.ssm_householder_count * (d + v))
+        d + self.ssm_householder_count * (d + v)
     }
 }
 
@@ -128,6 +130,7 @@ fn uint(map: &GgufMap, path: &Path, field: &str) -> Result<usize, LlmError> {
             .map_err(|_| load_error(path, format!("metadata '{key}' exceeds usize"))),
         Some(GgufValue::Int32(value)) => usize::try_from(*value)
             .map_err(|_| load_error(path, format!("metadata '{key}' must be non-negative"))),
+        Some(GgufValue::Bool(flag)) => Ok(usize::from(*flag)),
         Some(_) => Err(load_error(
             path,
             format!("metadata '{key}' must be an unsigned integer"),
@@ -294,15 +297,18 @@ pub fn admit(map: &GgufMap, path: &Path) -> Result<Geometry, LlmError> {
     let router_bias_space = general_string(map, path, "nemochonk.router_bias_space")?;
     let _rope_freq_base = float(map, path, "rope.freq_base")?;
 
-    let head_kv = u32_array(map, path, "attention.head_count_kv")?;
+    let kv_heads_per_layer = u32_array(map, path, "attention.head_count_kv")?;
     let dense_ffn = u32_array(map, path, "feed_forward_length")?;
     let expert_ffn_arr = u32_array(map, path, "expert_feed_forward_length")?;
-    if head_kv.len() != layers || dense_ffn.len() != layers || expert_ffn_arr.len() != layers {
+    if kv_heads_per_layer.len() != layers
+        || dense_ffn.len() != layers
+        || expert_ffn_arr.len() != layers
+    {
         return Err(load_error(
             path,
             format!(
                 "per-layer arrays must have {layers} entries (got kv={}, ffn={}, ffn_exp={})",
-                head_kv.len(),
+                kv_heads_per_layer.len(),
                 dense_ffn.len(),
                 expert_ffn_arr.len()
             ),
@@ -384,7 +390,7 @@ pub fn admit(map: &GgufMap, path: &Path) -> Result<Geometry, LlmError> {
     let channels = geometry.gdp_channels();
     let mut roles = Vec::with_capacity(layers);
     for il in 0..layers {
-        let kv = head_kv[il];
+        let kv = kv_heads_per_layer[il];
         let recurrent = if kv == 0 {
             true
         } else if kv == 1 {

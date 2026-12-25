@@ -308,7 +308,8 @@ impl Bounded<'_> {
     fn charge(&mut self, bytes: u64, ctx: &str) -> io::Result<()> {
         if bytes > self.budget {
             return Err(super::invalid(format!(
-                "GGUF: {ctx}: exceeds 16 MiB prologue budget"
+                "GGUF: {ctx}: exceeds {} MiB prologue budget",
+                super::MAX_HEADER / (1024 * 1024)
             )));
         }
         if bytes > self.file_len.saturating_sub(self.pos) {

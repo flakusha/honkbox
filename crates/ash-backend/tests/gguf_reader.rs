@@ -561,7 +561,7 @@ fn rejects_malformed_truncated_and_oversized_inputs() {
     let mut overflow_array = base_kvs(None);
     overflow_array.push(kv_array("t.arr", 10, u64::MAX, &[]));
     let mut oversized_array = base_kvs(None);
-    oversized_array.push(kv_array("t.arr", 0, (16 * 1024 * 1024) + 1, &[]));
+    oversized_array.push(kv_array("t.arr", 0, (64 * 1024 * 1024) + 1, &[]));
     let mut deep_array = base_kvs(None);
     deep_array.push(kv_raw(b"t.deep", 9, nested_arrays(5)));
 

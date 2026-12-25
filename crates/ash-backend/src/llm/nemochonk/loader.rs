@@ -7,6 +7,8 @@
 //! A GPU or Hybrid placement never silently falls back to CPU: if the bound
 //! Vulkan device is CPU-only, load fails by name.
 
+// GGUF byte offsets/sizes are bounded by the admitted file; d/v/r/k/h mirror upstream.
+#![allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 use super::admit::{self, FfnRole, Geometry};
 use crate::checkpoint::{
     GgufMap, GgufValue, SparseRows, decode_gguf_row, decode_gguf_tensor, row_block,
@@ -154,10 +156,14 @@ fn read_weight(
     resident: bool,
 ) -> Result<DenseWeight, LlmError> {
     let tensor = admit::tensor(map, path, name)?;
-    if tensor.shape != shape {
+    let expected = [shape[0], shape[1], 1, 1];
+    if tensor.shape != expected {
         return Err(load_error(
             path,
-            format!("tensor '{name}' shape {:?} is not {shape:?}", tensor.shape),
+            format!(
+                "tensor '{name}' shape {:?} is not {expected:?}",
+                tensor.shape
+            ),
         ));
     }
     let (inner, cols) = (shape[0], shape[1]);
@@ -184,10 +190,14 @@ fn read_weight(
 
 fn read_vec(path: &Path, map: &GgufMap, name: &str, shape: &[usize]) -> Result<Vec<f32>, LlmError> {
     let tensor = admit::tensor(map, path, name)?;
-    if tensor.shape != shape {
+    let expected = [shape[0], *shape.get(1).unwrap_or(&1), 1, 1];
+    if tensor.shape != expected {
         return Err(load_error(
             path,
-            format!("tensor '{name}' shape {:?} is not {shape:?}", tensor.shape),
+            format!(
+                "tensor '{name}' shape {:?} is not {expected:?}",
+                tensor.shape
+            ),
         ));
     }
     let bytes = map
@@ -223,7 +233,6 @@ fn sparse_matrix(
 }
 
 fn read_token_embedding(
-    path: &Path,
     sparse: &SparseRows,
     dtype: u32,
     hidden: usize,
@@ -246,8 +255,7 @@ fn read_token_embedding(
     let mut row = vec![0.0; hidden];
     decode_gguf_row(dtype, &staging, &mut row).map_err(|error| {
         LlmError::Load(format!(
-            "ash-llm nemochonk: token embedding {token} decode ({} bytes/row, {vals} vals/block): {error}",
-            row_bytes
+            "ash-llm nemochonk: token embedding {token} decode ({row_bytes} bytes/row, {vals} vals/block): {error}"
         ))
     })?;
     Ok(row)
@@ -405,6 +413,8 @@ pub struct MoeWeights {
     pub experts: ExpertPair,
 }
 
+/// 40 layers only; boxing either side adds indirection on every forward step.
+#[allow(clippy::large_enum_variant)]
 pub enum FfnWeights {
     Dense(DenseFfnWeights),
     Moe(MoeWeights),
@@ -660,6 +670,18 @@ pub struct NemochonkModel {
     pub state_bytes: NemochonkStateBytes,
 }
 
+impl std::fmt::Debug for NemochonkModel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NemochonkModel")
+            .field("geometry", &self.geometry)
+            .field("placement", &self.placement)
+            .field("layers", &self.layers.len())
+            .field("state_bytes", &self.state_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
 impl NemochonkModel {
     /// Load one admitted GGUF with explicit CPU / GPU / Hybrid placement.
     ///
@@ -899,7 +921,6 @@ impl NemochonkModel {
             )));
         }
         read_token_embedding(
-            Path::new("<embedding>"),
             &self.tok_embd,
             self.tok_embd_dtype,
             self.geometry.hidden,

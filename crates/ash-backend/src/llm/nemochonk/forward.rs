@@ -11,6 +11,8 @@
 //! `build_indexer_mask` returns a null (dense causal) mask. MTP requires a
 //! separate `--mtp` draft GGUF and is not admitted.
 
+// Math notation d/v/r/k/h/q mirrors upstream nemochonk.cpp; dims fit f32.
+#![allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 use super::admit::Geometry;
 use super::loader::{
     AttnWeights, DenseWeight, FfnWeights, GdpWeights, MoeWeights, MqaWeights, NemochonkModel,
@@ -115,7 +117,10 @@ impl NemochonkSession {
         for layer in &model.layers {
             match &layer.attn {
                 AttnWeights::Recurrent(_) => {
-                    gdp_state.push(vec![0.0; g.ssm_group_count * g.gdp_d() * g.gdp_d()]);
+                    gdp_state.push(vec![
+                        0.0;
+                        g.ssm_group_count * g.ssm_state_size * g.ssm_state_size
+                    ]);
                     conv_history.push(vec![0.0; (g.ssm_conv_kernel - 1) * g.gdp_channels()]);
                 }
                 AttnWeights::Mqa(_) => mqa_kv.push((
@@ -158,20 +163,20 @@ impl NemochonkSession {
     /// [`LlmError::Context`] past the capped context, or named
     /// [`LlmError::Decode`] on any weight/read/dispatch failure.
     pub fn advance(&mut self, token: u32) -> Result<Vec<f32>, LlmError> {
-        let g = &self.model.geometry;
+        let model = Arc::clone(&self.model);
+        let g = model.geometry.clone();
         let cap = g.context.min(super::loader::MAX_KV_TOKENS);
         if self.position >= cap {
             return Err(LlmError::Context(format!(
                 "ash-llm nemochonk: context {cap} tokens exhausted"
             )));
         }
-        let matmul = &self.model.matmul;
         // Upstream `build_trunk` repeats the current token embedding into
         // `n_stream` streams; streams live within one token's layer stack.
-        let mut streams = vec![self.model.embedding(token as usize)?; g.hc_count];
+        let mut streams = vec![model.embedding(token as usize)?; g.hc_count];
         let mut gdp = 0;
         let mut mqa = 0;
-        for layer in &self.model.layers {
+        for layer in &model.layers {
             let cur = hc_read(
                 &streams,
                 &layer.hc_attn_read,
@@ -189,12 +194,12 @@ impl NemochonkSession {
             };
             let update = match &layer.attn {
                 AttnWeights::Recurrent(w) => {
-                    let out = self.gdp_forward(w, &cur, g, gdp)?;
+                    let out = self.gdp_forward(w, &cur, &g, gdp)?;
                     gdp += 1;
                     out
                 }
                 AttnWeights::Mqa(w) => {
-                    let out = self.mqa_forward(w, &cur, g, mqa)?;
+                    let out = self.mqa_forward(w, &cur, &g, mqa)?;
                     mqa += 1;
                     out
                 }
@@ -212,8 +217,10 @@ impl NemochonkSession {
                 };
                 let ffn_in = hc_read(&streams, hc_read_w, norm, g.norm_rms_eps);
                 let ffn_out = match ffn {
-                    FfnWeights::Dense(d) => dense_ffn(d, &ffn_in, g, matmul)?,
-                    FfnWeights::Moe(m) => moe_forward(m, &ffn_in, shortcut.as_deref(), g, matmul)?,
+                    FfnWeights::Dense(d) => dense_ffn(d, &ffn_in, &g, &model.matmul)?,
+                    FfnWeights::Moe(m) => {
+                        moe_forward(m, &ffn_in, shortcut.as_deref(), &g, &model.matmul)?
+                    }
                 };
                 hc_write(&mut streams, hc_mix_w, hc_write_w, &ffn_out);
             }
@@ -223,11 +230,11 @@ impl NemochonkSession {
         }
         let out = hc_read(
             &streams,
-            &self.model.hc_head_read,
-            &self.model.output_norm,
+            &model.hc_head_read,
+            &model.output_norm,
             g.norm_rms_eps,
         );
-        let logits = matvec(matmul, &self.model.output, &out)?;
+        let logits = matvec(&model.matmul, &model.output, &out)?;
         self.position += 1;
         Ok(logits)
     }
@@ -242,8 +249,10 @@ impl NemochonkSession {
     ) -> Result<Vec<f32>, LlmError> {
         let matmul = &self.model.matmul;
         let h = g.ssm_group_count;
+        let dh = g.ssm_state_size;
         let d = g.gdp_d();
         let v = g.gdp_v();
+        let dv = v / h;
         let r = g.ssm_householder_count;
         let k = g.ssm_conv_kernel;
         let channels = g.gdp_channels();
@@ -270,64 +279,58 @@ impl NemochonkSession {
         hist.copy_within(channels.., 0);
         hist[(k - 2) * channels..(k - 1) * channels].copy_from_slice(&qkv);
 
-        let q_off = 0;
-        let k_off = h * d;
-        let v_off = h * d * (1 + r);
-        let q_l2 = l2_norm(&mixed[q_off..q_off + h * d], g.norm_eps);
+        let q_l2 = l2_norm(&mixed[..d], g.norm_eps);
         let alpha = matvec(matmul, &w.ssm_alpha, x)?;
         let beta_raw = matvec(matmul, &w.ssm_beta, x)?;
-        let scale = 1.0 / (d as f32).sqrt();
+        let scale = 1.0 / (dh as f32).sqrt();
         let state = &mut self.gdp_state[index];
-        let mut last_out = vec![0.0; d];
+        let mut out = vec![0.0; v];
         for step in 0..r {
             for group in 0..h {
-                let k_start = k_off + step * (h * d) + group * d;
-                let k_step = l2_norm(&mixed[k_start..k_start + d], g.norm_eps);
-                let v_start = v_off + step * (h * v) + group * v;
-                let mut v_step = vec![0.0; d];
-                v_step[..v].copy_from_slice(&mixed[v_start..v_start + v]);
+                let k_start = d + step * d + group * dh;
+                let k_step = l2_norm(&mixed[k_start..k_start + dh], g.norm_eps);
+                let v_start = d + r * d + step * v + group * dv;
+                let v_step = &mixed[v_start..v_start + dv];
                 let beta = sigmoid(beta_raw[step * h + group]);
                 let g_step = if step == r - 1 {
                     softplus(alpha[group] + w.ssm_dt_b[group]) * w.ssm_a[group]
                 } else {
                     0.0
                 };
-                let s = &mut state[group * d * d..(group + 1) * d * d];
+                let s = &mut state[group * dh * dh..(group + 1) * dh * dh];
                 let decay = g_step.exp();
                 for value in s.iter_mut() {
                     *value *= decay;
                 }
-                for j in 0..d {
-                    let row = &mut s[j * d..(j + 1) * d];
+                for j in 0..dh {
+                    let row = &mut s[j * dh..(j + 1) * dh];
                     let dot: f32 = row.iter().zip(&k_step).map(|(&a, &b)| a * b).sum();
-                    let delta = (v_step[j] - dot) * beta;
+                    let target = if j < dv { v_step[j] } else { 0.0 };
+                    let delta = (target - dot) * beta;
                     for (a, &b) in row.iter_mut().zip(&k_step) {
                         *a += delta * b;
                     }
                 }
                 if step == r - 1 {
-                    let q_step = &q_l2[group * d..(group + 1) * d];
-                    for j in 0..d {
-                        let dot: f32 = s[j * d..(j + 1) * d]
+                    let q_step = &q_l2[group * dh..(group + 1) * dh];
+                    let out_group = &mut out[group * dv..(group + 1) * dv];
+                    for (j, slot) in out_group.iter_mut().enumerate() {
+                        let dot: f32 = s[j * dh..(j + 1) * dh]
                             .iter()
                             .zip(q_step)
                             .map(|(&a, &b)| a * b)
                             .sum();
-                        last_out[j] = dot * scale;
+                        *slot = dot * scale;
                     }
                 }
             }
-        }
-        let mut out = Vec::with_capacity(v * h);
-        for group in 0..h {
-            out.extend_from_slice(&last_out[..v]);
         }
         let gate = matvec(matmul, &w.attn_gate, x)?;
         for (value, &gain) in out.iter_mut().zip(&gate) {
             *value *= silu(gain);
         }
-        let out = plain_rmsnorm(&out, g.norm_rms_eps);
-        for (value, &gain) in out.iter().zip(&w.ssm_norm) {
+        let mut out = plain_rmsnorm(&out, g.norm_rms_eps);
+        for (value, &gain) in out.iter_mut().zip(&w.ssm_norm) {
             *value *= gain;
         }
         matvec(matmul, &w.attn_output, &out)
@@ -389,7 +392,6 @@ fn hc_read(streams: &[Vec<f32>], weights: &[f32], norm: &[f32], eps: f32) -> Vec
 
 fn hc_write(streams: &mut [Vec<f32>], mix: &[f32], weights: &[f32], update: &[f32]) {
     let hc = streams.len();
-    let hidden = update.len();
     let old = streams.to_vec();
     for (s, stream) in streams.iter_mut().enumerate() {
         for (i, value) in stream.iter_mut().enumerate() {
@@ -435,7 +437,7 @@ fn moe_forward(
     let selected = &scored[..g.n_expert_used];
     let mut weights: Vec<f32> = selected.iter().map(|&(expert, _)| probs[expert]).collect();
     if g.expert_weights_norm {
-        let sum = weights.iter().sum::<f32>().max(6.103_515_625e-5);
+        let sum = weights.iter().sum::<f32>().max(6.103_515_6e-5);
         for weight in &mut weights {
             *weight /= sum;
         }

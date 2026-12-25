@@ -890,10 +890,6 @@ impl Tokenizer {
 
     /// Build the NemoChonk profile from the `tokenizer.ggml.*` arrays of a
     /// real GGUF: GPT-2 byte BPE with the `tekken-num3` pre-tokenizer.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "public constructor takes owned metadata to keep the established API stable"
-    )]
     pub fn nemochonk_bpe(
         asset: BpeAsset,
         mut metadata: TokenizerMetadata,
@@ -1058,10 +1054,10 @@ impl Tokenizer {
             // A GGUF byte-BPE vocabulary partitions specials and splits
             // itself; the profile pre-tokenizer is not applied again.
             (Model::ByteBpe(model), PreTokenizer::Qwen35 | PreTokenizer::Llama4) => {
-                Ok(model.encode_typed(text, parse_control, super::qwen35::split))
+                Ok(model.encode_typed(text, parse_control, qwen35::split))
             }
             (Model::ByteBpe(model), PreTokenizer::TekkenNum3) => {
-                Ok(model.encode_typed(text, parse_control, super::tekken_num3::split))
+                Ok(model.encode_typed(text, parse_control, tekken_num3::split))
             }
             _ => self.encode_raw(&self.split(text)),
         }

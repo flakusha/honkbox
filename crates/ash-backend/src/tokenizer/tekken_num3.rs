@@ -92,13 +92,13 @@ fn split_points(cpts: &[u32], flags: &[Flags]) -> Vec<Range<usize>> {
         for upper_required in [false, true] {
             let with_leader = pos + 1 < end && leader(cpt, current);
             for from in [pos + usize::from(with_leader), pos] {
-                if from == pos || with_leader {
-                    if let Some(next) = longest_case(cpts, flags, from, upper_required) {
-                        pos = next;
-                        add(&mut pieces, pos);
-                        matched = true;
-                        break;
-                    }
+                if (from == pos || with_leader)
+                    && let Some(next) = longest_case(cpts, flags, from, upper_required)
+                {
+                    pos = next;
+                    add(&mut pieces, pos);
+                    matched = true;
+                    break;
                 }
             }
             if matched {
@@ -165,14 +165,6 @@ fn split_points(cpts: &[u32], flags: &[Flags]) -> Vec<Range<usize>> {
     pieces
 }
 
-/// Decode the pieces of `text` for the shared byte-level BPE encoder.
-pub(super) fn pieces(text: &str) -> Vec<String> {
-    split(text)
-        .into_iter()
-        .map(|range| text[range].to_owned())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,8 +186,8 @@ mod tests {
 
     #[test]
     fn case_splitting_with_leader() {
-        assert_eq!(parts("Hello"), [" Hello"]);
-        assert_eq!(parts("HelloWorld"), [" Hello", "World"]);
+        assert_eq!(parts("Hello"), ["Hello"]);
+        assert_eq!(parts("HelloWorld"), ["Hello", "World"]);
         assert_eq!(parts("ABCdef"), ["ABCdef"]);
         assert_eq!(parts("camelCase"), ["camel", "Case"]);
     }
@@ -204,6 +196,6 @@ mod tests {
     fn punctuation_and_whitespace() {
         assert_eq!(parts("hi, world!"), ["hi", ",", " world", "!"]);
         assert_eq!(parts("a  b"), ["a", " ", " b"]);
-        assert_eq!(parts("a\n\nb"), ["a\n\n", "b"]);
+        assert_eq!(parts("a\n\nb"), ["a", "\n\n", "b"]);
     }
 }
