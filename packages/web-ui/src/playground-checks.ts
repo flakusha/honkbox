@@ -43,8 +43,23 @@ const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // Fail-closed derivation: a backend runs only when the capabilities
 // document advertises the surface; otherwise the card names the missing
 // flag and the runner refuses to fire a stubbed request.
+/** Active LLM serving backend id from capabilities, when advertised. */
+export function activeLlmBackend(caps: Capabilities | null): string | null {
+  return caps?.determinism?.backends.find((entry) => entry.subsystem === "llm")?.backend_id
+    ?? null;
+}
+
 export function backendCards(caps: Capabilities): BackendCard[] {
-  const llm = caps.tools == null
+  // Ash serves /v1/chat but omits capabilities.tools (no tool calling) and
+  // takes ~40-160 s/token: a 15 s smoke check would always time out and hold
+  // the single GPU slot. Keep the check disabled with the truthful reason.
+  const llm = activeLlmBackend(caps) === "ash-llm"
+    ? {
+      enabled: false,
+      reason:
+        "ash-llm active — no tool-calling, and the 15 s smoke check is shorter than Ash first-token latency; use the chat composer",
+    }
+    : caps.tools == null
     ? { enabled: false, reason: "capabilities.tools absent — chat routes not advertised" }
     : {
       enabled: true,

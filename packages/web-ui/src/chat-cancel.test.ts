@@ -299,6 +299,7 @@ test("cancel before any token: italic note, no assistant text, no assistant hist
   await flush();
 
   const reply = paragraphWith(host, "assistant:");
+  expect(reply.textContent).toBe("assistant: generating…");
   cancel.click();
   await untilSendEnabled(send);
 

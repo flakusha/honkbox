@@ -140,6 +140,28 @@ describe("backendCards", () => {
     expect(cards.find((card) => card.id === "threed")?.reason).toContain("both false");
   });
 
+  test("ash-llm serving chat gives the honest smoke-budget reason", () => {
+    const caps = fixture({
+      tools: null,
+      determinism: {
+        backends: [{
+          subsystem: "llm",
+          backend_id: "ash-llm",
+          determinism_profile: "seeded",
+          certified: false,
+          deterministic_kernels_available: false,
+          deterministic_kernels_slower: true,
+          bitexact_reachable: false,
+          pinned_versions_required_for_bitexact: { engine_version: null, driver: null },
+        }],
+      },
+    });
+    const card = backendCards(caps).find((card) => card.id === "llm");
+    expect(card?.enabled).toBe(false);
+    expect(card?.reason).toContain("ash-llm active");
+    expect(card?.reason).not.toContain("chat routes not advertised");
+  });
+
   test("all-disabled feature flags disable only feature-gated cards", () => {
     const caps = fixture({ tools: null, signed_urls: null });
     caps.formats.write = [];

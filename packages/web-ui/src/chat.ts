@@ -446,13 +446,16 @@ export function mountChatCore(host: HTMLElement, controls: ChatControls): ChatCo
     if (images.length > 0) message.images = images;
     history.push(message);
     list.append(el("p", `you: ${"[image] ".repeat(images.length)}${text}`));
-    const reply = el("p", "assistant: ");
+    // Slow backends (ash-llm ~40-160 s/token) have no first token for
+    // minutes; show a visible in-flight placeholder until one arrives.
+    const reply = el("p", "assistant: generating…");
     list.append(reply);
     // Partial output is tracked by a flag, not by the rendered text: the
     // guard below must not depend on the assistant label (RF-F9).
     let streamed = false;
     let partial = "";
     const append = (token: string): void => {
+      if (!streamed) reply.textContent = "assistant: ";
       streamed = true;
       partial += token;
       reply.textContent += token;

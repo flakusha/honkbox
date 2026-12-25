@@ -1,7 +1,7 @@
 import { el, mountChatCore } from "./chat";
 import type { ChatParams } from "./chat";
 import type { ModelCatalog } from "./gen/api-types";
-import { mountPlaygroundChecks } from "./playground-checks";
+import { activeLlmBackend, loadCapabilities, mountPlaygroundChecks } from "./playground-checks";
 import { openaiErrorMessage } from "./util";
 
 function isCatalog(value: unknown): value is ModelCatalog {
@@ -47,6 +47,7 @@ function parseKnob(value: string): number | null {
 export function mountPlayground(host: HTMLElement): void {
   host.innerHTML = "";
   const status = el("p", "loading catalog…");
+  const backendNote = el("p");
   let catalogOk = false;
   const modelSelect = el("select");
   modelSelect.setAttribute("aria-label", "model");
@@ -61,7 +62,13 @@ export function mountPlayground(host: HTMLElement): void {
   modelInput.placeholder = "model id";
   modelInput.disabled = true;
 
-  loadCatalog().then((catalog) => {
+  Promise.all([loadCatalog(), loadCapabilities(fetch)]).then(([catalog, { caps }]) => {
+    const visionBuilt = caps?.features?.vision?.built === true;
+    if (activeLlmBackend(caps) === "ash-llm") {
+      backendNote.textContent =
+        "ash-llm is serving the server-loaded model (--llm-model); the picker is informational and other catalog entries are not hot-swapped.";
+    }
+
     if (catalog === null) {
       status.textContent = "catalog unavailable";
       modelSelect.remove();
@@ -79,7 +86,10 @@ export function mountPlayground(host: HTMLElement): void {
     status.textContent = "";
     visionModels.clear();
     for (const entry of catalog.data) {
-      if (entry.capabilities?.vision === true) visionModels.add(entry.id);
+      // Only chat-capable entries belong in the chat picker; an SD/embed/mmproj
+      // file is not a chat model and the server refuses it by name.
+      if (entry.capabilities?.chat !== true) continue;
+      if (visionBuilt && entry.capabilities?.vision === true) visionModels.add(entry.id);
       const option = el("option", entry.id);
       option.value = entry.id;
       modelSelect.append(option);
@@ -208,14 +218,14 @@ export function mountPlayground(host: HTMLElement): void {
 
   const core = el("div");
   const checks = el("div");
-  host.append(status, modelSelect, modelInput, knobs, openaiLabel, core, checks);
+  host.append(status, backendNote, modelSelect, modelInput, knobs, openaiLabel, core, checks);
   // Backend capability cards + smoke checks + artifact previews (sibling
   // module; catalog/composer/recipe controls above stay untouched).
   mountPlaygroundChecks(checks);
-  // Vision gating (REQ-8): the attach affordance only shows for the
-  // selected catalog entry's declared `capabilities.vision`. The
-  // "(server default)" selection names no entry, so the UI never guesses
-  // support it cannot see.
+  // Vision gating (REQ-8): the attach affordance only shows when the
+  // server advertises built vision and the selected catalog entry declares
+  // `capabilities.vision`. The "(server default)" selection names no entry,
+  // so the UI never guesses support it cannot see.
   const supportsVision = (): boolean => catalogOk && visionModels.has(modelSelect.value);
   const chat = mountChatCore(core, {
     getModel: () => (catalogOk ? modelSelect.value : modelInput.value),
