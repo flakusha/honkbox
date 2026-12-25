@@ -489,3 +489,67 @@ pub fn muse_glimmer() -> GgufHeader {
         .u32("tokenizer.ggml.add_bos_token", 1)
         .u32("tokenizer.ggml.add_sep_token", 0)
 }
+
+/// `Inkling-2-Mini` header captured from the local GGUF
+/// `models--unsloth--Inkling-2-Mini-GGUF/snapshots/8078d149286eec7193795413b9e0643da6d11fa1/Inkling-2-Mini-UD-Q4_K_XL.gguf`
+/// (sha256 `e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3`,
+/// 17629760736 B, 744 tensors; `.tmp/gguf_header.py --full`,
+/// `.tmp/intercom/INTAKE-step0-headers-2026-12-25.md:44-47`,
+/// `.tmp/intercom/SPEC-step1-i-l1-nano-2026-12-25.md`). All 36
+/// `inkling2_loop.*` keys + `gpt2` / `inkling2` tokenizer tags are represented;
+/// `general.file_type` is 7 (`Q8_0`) in the real header despite the
+/// `UD-Q4_K_XL` file name. Per-layer head counts and the sliding-window
+/// pattern are `u32` arrays (uncaptured by the scalar-only geometry probe).
+/// Header-only, no weights or 201k-entry tokenizer table.
+#[must_use]
+pub fn inkling2() -> GgufHeader {
+    landscape("inkling2_loop", 24, 1_048_576, 7, "Inkling-2-Mini")
+        .str("general.size_label", "128x1.8B")
+        .u32("general.quantization_version", 2)
+        .u32("inkling2_loop.embedding_length", 2304)
+        .u32("inkling2_loop.feed_forward_length", 1152)
+        .u32s("inkling2_loop.attention.head_count", &[24; 24])
+        .u32s("inkling2_loop.attention.head_count_kv", &[8; 24])
+        .f32("inkling2_loop.attention.layer_norm_rms_epsilon", 1e-6)
+        .u32("inkling2_loop.expert_count", 128)
+        .u32("inkling2_loop.expert_used_count", 8)
+        .u32("inkling2_loop.attention.key_length", 128)
+        .u32("inkling2_loop.attention.value_length", 128)
+        .u32("inkling2_loop.loop.count", 3)
+        .u32("inkling2_loop.loop.start", 6)
+        .u32("inkling2_loop.loop.end", 18)
+        .u32("inkling2_loop.loop.gate_rank", 64)
+        .u32("inkling2_loop.vocab_size", 201_024)
+        .u32("inkling2_loop.vocab_size_unpadded", 200_058)
+        .u32("inkling2_loop.expert_feed_forward_length", 1152)
+        .u32("inkling2_loop.attention.key_length_swa", 128)
+        .u32("inkling2_loop.attention.value_length_swa", 128)
+        .u32("inkling2_loop.rope.dimension_count", 0)
+        .u32("inkling2_loop.attention.sliding_window", 1024)
+        // SWA-5 pattern over 24 layers (4 x [1, 1, 1, 1, 1, 0]).
+        .u32s(
+            "inkling2_loop.attention.sliding_window_pattern",
+            &[1, 1, 1, 1, 1, 0].repeat(4),
+        )
+        .u32("inkling2_loop.shortconv.l_cache", 4)
+        .f32("inkling2_loop.expert_weights_scale", 8.0)
+        .f32("inkling2_loop.activation.situ_beta", 4.0)
+        .f32("inkling2_loop.activation.situ_linear_beta", 25.0)
+        .u32("inkling2_loop.attn_res.block_size", 6)
+        .f32("inkling2_loop.final_logit_softcapping", 30.0)
+        .u32("inkling2_loop.attention.relative_length", 16)
+        .u32("inkling2_loop.attention.relative_extent", 1024)
+        .f32("inkling2_loop.attention.qk_clip", 22.627_417)
+        .f32("inkling2_loop.attention.relative_clip", 8.0)
+        .u32("inkling2_loop.attention.log_scale_floor", 8192)
+        .f32("inkling2_loop.attention.log_scale_alpha", 0.1)
+        .str("tokenizer.ggml.model", "gpt2")
+        .str("tokenizer.ggml.pre", "inkling2")
+        .u32("tokenizer.ggml.eos_token_id", 200_006)
+        .u32("tokenizer.ggml.eot_token_id", 200_006)
+        .u32("tokenizer.ggml.padding_token_id", 199_999)
+        .u32("tokenizer.ggml.add_bos_token", 0)
+        .u32("tokenizer.ggml.add_eos_token", 0)
+        .u32("tokenizer.ggml.clean_spaces", 0)
+        .u32("inkling2_loop.loop.varying", 0)
+}

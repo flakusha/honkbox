@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::*;
 use crate::fixtures::{
     GgufHeader, Kv, draft_arch, gemma4_26b_a4b, gemma4_31b, gemma4_e2b, gemma4_e4b, granite_30b,
-    lfm2moe_8b_a1b, lfm3_1_7b, lfm3_omni_2b, mistral3_24b, mmproj, muse_glimmer, qwen4_35b_a3b,
-    qwen4_35b_a3b_mtp_sidecar, qwen35_27b, qwen35moe_35b_a3b,
+    inkling2, lfm2moe_8b_a1b, lfm3_1_7b, lfm3_omni_2b, mistral3_24b, mmproj, muse_glimmer,
+    qwen4_35b_a3b, qwen4_35b_a3b_mtp_sidecar, qwen35_27b, qwen35moe_35b_a3b,
 };
 
 /// A scratch path under the temp dir, unique per call.
@@ -300,6 +300,139 @@ fn muse_glimmer_fixture_classifies_as_llm_with_canonical_family() {
         assert_eq!(geometry.head_count_kv, Some(2), "{arch}");
         assert_eq!(geometry.key_length, Some(128), "{arch}");
         assert_eq!(geometry.value_length, Some(128), "{arch}");
+    }
+}
+
+fn assert_inkling2_header_keys(header: &GgufHeader, arch: &str) {
+    let has = |key: &str, value: Kv| {
+        assert!(
+            header.kvs.iter().any(|(k, v)| k == key && *v == value),
+            "{arch}: missing {key} = {value:?}"
+        );
+    };
+    assert_eq!(
+        header
+            .kvs
+            .iter()
+            .filter(|(key, _)| key.starts_with(&format!("{arch}.")))
+            .count(),
+        36,
+        "{arch}: all 36 <arch>.* keys must be represented"
+    );
+    has("tokenizer.ggml.model", Kv::Str("gpt2".into()));
+    has("tokenizer.ggml.pre", Kv::Str("inkling2".into()));
+    for (suffix, value) in [
+        ("block_count", Kv::U32(24)),
+        ("context_length", Kv::U32(1_048_576)),
+        ("embedding_length", Kv::U32(2304)),
+        ("feed_forward_length", Kv::U32(1152)),
+        ("attention.head_count", Kv::U32Array(vec![24; 24])),
+        ("attention.head_count_kv", Kv::U32Array(vec![8; 24])),
+        ("attention.layer_norm_rms_epsilon", Kv::F32(1e-6)),
+        ("expert_count", Kv::U32(128)),
+        ("expert_used_count", Kv::U32(8)),
+        ("attention.key_length", Kv::U32(128)),
+        ("attention.value_length", Kv::U32(128)),
+        ("loop.count", Kv::U32(3)),
+        ("loop.start", Kv::U32(6)),
+        ("loop.end", Kv::U32(18)),
+        ("loop.gate_rank", Kv::U32(64)),
+        ("vocab_size", Kv::U32(201_024)),
+        ("vocab_size_unpadded", Kv::U32(200_058)),
+        ("expert_feed_forward_length", Kv::U32(1152)),
+        ("attention.key_length_swa", Kv::U32(128)),
+        ("attention.value_length_swa", Kv::U32(128)),
+        ("rope.dimension_count", Kv::U32(0)),
+        ("attention.sliding_window", Kv::U32(1024)),
+        (
+            "attention.sliding_window_pattern",
+            Kv::U32Array([1, 1, 1, 1, 1, 0].repeat(4)),
+        ),
+        ("shortconv.l_cache", Kv::U32(4)),
+        ("expert_weights_scale", Kv::F32(8.0)),
+        ("activation.situ_beta", Kv::F32(4.0)),
+        ("activation.situ_linear_beta", Kv::F32(25.0)),
+        ("attn_res.block_size", Kv::U32(6)),
+        ("final_logit_softcapping", Kv::F32(30.0)),
+        ("attention.relative_length", Kv::U32(16)),
+        ("attention.relative_extent", Kv::U32(1024)),
+        ("attention.qk_clip", Kv::F32(22.627_417)),
+        ("attention.relative_clip", Kv::F32(8.0)),
+        ("attention.log_scale_floor", Kv::U32(8192)),
+        ("attention.log_scale_alpha", Kv::F32(0.1)),
+        ("loop.varying", Kv::U32(0)),
+    ] {
+        has(&format!("{arch}.{suffix}"), value);
+    }
+}
+
+/// `Inkling-2-Mini` header facts from the local GGUF
+/// (sha256 `e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3`,
+/// `.tmp/intercom/SPEC-step1-i-l1-nano-2026-12-25.md`): all three vendor /
+/// canonical spellings classify as an LLM through the generic GGUF path,
+/// with `family_id` normalizing to `inkling2` or `inkling2-loop`
+/// (`metadata.rs:373-374`). Array-valued `<arch>.*` keys stay uncaptured by
+/// the scalar-only geometry probe.
+#[test]
+fn inkling2_fixture_classifies_as_llm_with_canonical_family() {
+    for arch in ["inkling2", "inkling2-loop", "inkling2_loop"] {
+        // Rewrite both the architecture string and `<arch>.*` prefix so
+        // every spelling is genuinely probed with matching keys.
+        let header = GgufHeader {
+            kvs: inkling2()
+                .kvs
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = match value {
+                        Kv::Str(s) if s == "inkling2_loop" => Kv::Str(arch.to_owned()),
+                        other => other,
+                    };
+                    (key.replace("inkling2_loop", arch), value)
+                })
+                .collect(),
+            tensors: Vec::new(),
+        };
+        assert_inkling2_header_keys(&header, arch);
+        let bytes = header.bytes();
+        let root = LlmRoot::new(
+            "inkling2",
+            &[("Inkling-2-Mini-UD-Q4_K_XL.gguf", bytes.as_slice())],
+        );
+        let entries = root.catalog();
+        assert_eq!(entries.len(), 1, "{arch}: {entries:?}");
+        let entry = &entries[0];
+        assert_eq!(entry.kind, ModelKind::Llm, "{arch}");
+        let Some(ModelFileMetadata::Gguf(meta)) = entry.metadata.as_ref() else {
+            panic!("{arch}: expected gguf metadata, got {:?}", entry.metadata);
+        };
+        assert_eq!(meta.architecture.as_deref(), Some(arch), "{arch}");
+        let expected_family = if arch == "inkling2" {
+            Some("inkling2")
+        } else {
+            Some("inkling2-loop")
+        };
+        assert_eq!(
+            entry.metadata.as_ref().map(ModelFileMetadata::family_id),
+            Some(expected_family),
+            "{arch}"
+        );
+        assert_eq!(meta.name.as_deref(), Some("Inkling-2-Mini"), "{arch}");
+        assert_eq!(meta.context_length, Some(1_048_576), "{arch}");
+        assert_eq!(meta.file_type, Some(7), "{arch}");
+        assert_eq!(meta.quant_label(), Some("Q8_0"), "{arch}");
+        assert_eq!(meta.quantization_version, Some(2), "{arch}");
+        assert_eq!(
+            meta.arch.as_ref().and_then(|arch| arch.block_count),
+            Some(24),
+            "{arch}"
+        );
+        let geometry = meta.geometry.as_ref().expect("geometry");
+        assert_eq!(geometry.embedding_length, Some(2304), "{arch}");
+        assert_eq!(geometry.key_length, Some(128), "{arch}");
+        assert_eq!(geometry.value_length, Some(128), "{arch}");
+        // Array-valued per-layer head counts are skipped by the scalar-only probe.
+        assert_eq!(geometry.head_count, None, "{arch}");
+        assert_eq!(geometry.head_count_kv, None, "{arch}");
     }
 }
 
