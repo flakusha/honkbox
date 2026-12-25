@@ -61,6 +61,7 @@ pub const ASH_LLM_ARCHES: &[&str] = &[
     qwen4::ARCHITECTURE,
     muse_glimmer::ARCHITECTURE,
     muse_glimmer::CANONICAL_ARCHITECTURE,
+    inkling2::ARCHITECTURE,
 ];
 pub mod recovery_harness;
 pub mod sampling;
@@ -79,6 +80,7 @@ enum RuntimeModel {
     Qwen35(Box<Qwen35Model>),
     Qwen4(Box<Qwen4Model>),
     MuseGlimmer(Box<muse_glimmer::MuseGlimmerModel>),
+    Inkling2(Arc<inkling2::Inkling2Model>),
 }
 
 impl Runtime {
@@ -89,6 +91,7 @@ impl Runtime {
             RuntimeModel::MuseGlimmer(model) => {
                 model.geometry.context.min(muse_glimmer::MAX_CONTEXT_TOKENS)
             }
+            RuntimeModel::Inkling2(model) => model.geometry.context,
         }
     }
 
@@ -97,6 +100,7 @@ impl Runtime {
             RuntimeModel::Qwen35(model) => model.weights.embedding.len() / model.geometry.hidden,
             RuntimeModel::Qwen4(model) => model.weights.embedding.len() / model.geometry.hidden,
             RuntimeModel::MuseGlimmer(model) => model.geometry.vocab,
+            RuntimeModel::Inkling2(model) => model.geometry.vocab_unpadded,
         }
     }
 }
@@ -134,6 +138,11 @@ fn prefix_identity(runtime: &Runtime, options: AshLlmOptions) -> PrefixIdentity 
         RuntimeModel::MuseGlimmer(model) => {
             muse_glimmer::ARCHITECTURE.hash(&mut hasher);
             format!("{:?}", model.geometry).hash(&mut hasher);
+        }
+        RuntimeModel::Inkling2(model) => {
+            inkling2::ARCHITECTURE.hash(&mut hasher);
+            format!("{:?}", model.geometry).hash(&mut hasher);
+            format!("{:?}", model.placement).hash(&mut hasher);
         }
     }
     runtime.vocab().hash(&mut hasher);
@@ -466,6 +475,7 @@ pub(crate) enum Session {
     Qwen35(Box<Qwen35Session>),
     Qwen4(Box<Qwen4Session>),
     MuseGlimmer(Box<MuseGlimmerSession>),
+    Inkling2(Box<Inkling2Session>),
 }
 
 impl Session {
@@ -515,6 +525,8 @@ impl Session {
                 MuseGlimmerSession::prefill(model, device, tokens, cancel, cached)
                     .map(|session| Self::MuseGlimmer(Box::new(session)))
             }
+            RuntimeModel::Inkling2(model) => Inkling2Session::prefill(model, tokens, cancel)
+                .map(|session| Self::Inkling2(Box::new(session))),
         }?;
         {
             let mut cache = lock_prefix(cache);
@@ -537,6 +549,7 @@ impl Session {
                     CachedState::MuseGlimmer(session.state.clone()),
                     session.logits.clone(),
                 ),
+                Self::Inkling2(_) => {}
             }
         }
         Ok(session)
@@ -558,6 +571,7 @@ impl Session {
             (Self::MuseGlimmer(session), RuntimeModel::MuseGlimmer(model)) => {
                 session.advance(token, model, cancel)
             }
+            (Self::Inkling2(session), RuntimeModel::Inkling2(_)) => session.advance(token, cancel),
             _ => Err(LlmError::Decode(
                 "session and model families disagree".to_owned(),
             )),
@@ -569,13 +583,14 @@ impl Session {
             Self::Qwen35(session) => &session.logits,
             Self::Qwen4(session) => &session.logits,
             Self::MuseGlimmer(session) => &session.logits,
+            Self::Inkling2(session) => &session.logits,
         }
     }
 
     /// Speculative counters: drafted, accepted (`(0, 0)` without MTP).
     fn speculation(&self) -> (u32, u32) {
         match self {
-            Self::Qwen35(_) | Self::MuseGlimmer(_) => (0, 0),
+            Self::Qwen35(_) | Self::MuseGlimmer(_) | Self::Inkling2(_) => (0, 0),
             Self::Qwen4(session) => session.speculation(),
         }
     }
@@ -985,15 +1000,49 @@ impl MuseGlimmerSession {
     }
 }
 
+/// Request-local `inkling2_loop` decode state. Prefix reuse is intentionally
+/// disabled: this reference forward has no COW state copy, so every session
+/// replays its prompt from token zero.
+pub(crate) struct Inkling2Session {
+    inner: inkling2::Inkling2Session,
+    logits: Vec<f32>,
+}
+
+impl Inkling2Session {
+    fn prefill(
+        model: &Arc<inkling2::Inkling2Model>,
+        tokens: &[u32],
+        cancel: &RequestCancel,
+    ) -> Result<Self, LlmError> {
+        let mut inner = inkling2::Inkling2Session::new(Arc::clone(model))?;
+        let mut logits = Vec::new();
+        for &token in tokens {
+            if cancel.is_cancelled() {
+                return Err(LlmError::Cancelled);
+            }
+            logits = inner.advance(token)?;
+        }
+        Ok(Self { inner, logits })
+    }
+
+    fn advance(&mut self, token: u32, cancel: &RequestCancel) -> Result<(), LlmError> {
+        if cancel.is_cancelled() {
+            return Err(LlmError::Cancelled);
+        }
+        self.logits = self.inner.advance(token)?;
+        Ok(())
+    }
+}
+
 impl AshLlmPipeline {
-    /// Load a `qwen35`, `qwen4exp` or `muse-glimmer` GGUF bundle and bind the
+    /// Load a `qwen35`, `qwen4exp`, `muse-glimmer` or `inkling2_loop` GGUF bundle and bind the
     /// execution device.
     ///
     /// # Errors
     ///
     /// [`LlmError::Load`] for an unknown `general.architecture` or any loader
-    /// rejection (see [`qwen35::loader::load`], [`qwen4::loader::load`] and
-    /// [`muse_glimmer::load`]).
+    /// rejection (see [`qwen35::loader::load`], [`qwen4::loader::load`],
+    /// [`muse_glimmer::load`] and [`inkling2::Inkling2Model::load`]).
     pub fn load(path: &Path, device: Arc<VulkanDevice>) -> Result<Self, LlmError> {
         let map = GgufMap::read(path)
             .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
@@ -1012,13 +1061,28 @@ impl AshLlmPipeline {
                 let (model, tokenizer) = muse_glimmer::load(path)?;
                 (RuntimeModel::MuseGlimmer(Box::new(model)), tokenizer)
             }
+            inkling2::ARCHITECTURE => {
+                let placement = inkling2::Placement::from_env()?;
+                let model = Arc::new(inkling2::Inkling2Model::load(
+                    path,
+                    &map,
+                    Arc::clone(&device),
+                    placement,
+                )?);
+                let tokenizer = Qwen35Tokenizer {
+                    tokenizer: model.tokenizer.tokenizer.clone(),
+                    eos: model.tokenizer.eos.clone(),
+                };
+                (RuntimeModel::Inkling2(model), tokenizer)
+            }
             other => {
                 return Err(LlmError::Load(format!(
-                    "ash-llm {}: architecture '{other}' is not '{}', '{}' or '{}'",
+                    "ash-llm {}: architecture '{other}' is not '{}', '{}', '{}' or '{}'",
                     path.display(),
                     loader::ARCHITECTURE,
                     qwen4::ARCHITECTURE,
-                    muse_glimmer::ARCHITECTURE
+                    muse_glimmer::ARCHITECTURE,
+                    inkling2::ARCHITECTURE
                 )));
             }
         };
@@ -1224,9 +1288,17 @@ impl AshLlmPipeline {
         let max_tokens = runtime.max_tokens();
         let tokenizer = &runtime.tokenizer.tokenizer;
         let messages = chat_messages(&req.messages)?;
-        let prompt = tokenizer
-            .apply_chat_template(&messages, max_tokens)
-            .map_err(|error| LlmError::ChatTemplate(error.to_string()))?;
+        let prompt = match &runtime.model {
+            RuntimeModel::Inkling2(model) => {
+                let text = model.tokenizer.render(&req.messages, max_tokens)?;
+                tokenizer
+                    .encode(&text, max_tokens)
+                    .map_err(|error| LlmError::Tokenizer(error.to_string()))?
+            }
+            _ => tokenizer
+                .apply_chat_template(&messages, max_tokens)
+                .map_err(|error| LlmError::ChatTemplate(error.to_string()))?,
+        };
         if prompt.ids.is_empty() {
             return Err(LlmError::InvalidRequest(
                 "prompt tokenized to zero tokens".to_owned(),
@@ -1437,6 +1509,7 @@ mod tests {
                 qwen4::ARCHITECTURE,
                 muse_glimmer::ARCHITECTURE,
                 muse_glimmer::CANONICAL_ARCHITECTURE,
+                crate::llm::inkling2::ARCHITECTURE,
             ]
         );
     }

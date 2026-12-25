@@ -171,7 +171,6 @@ fn read_weight(
     shape: &[usize],
     device: &Arc<VulkanDevice>,
     resident: bool,
-    cpu_placement: bool,
 ) -> Result<ResidentWeight, LlmError> {
     let tensor = map
         .get(name)
@@ -186,7 +185,7 @@ fn read_weight(
     let bytes = map
         .read_tensor(path, name)
         .map_err(|error| load_error(path, format!("tensor '{name}' read: {error}")))?;
-    let keep_q8 = !cpu_placement && tensor.dtype == 8;
+    let keep_q8 = resident && tensor.dtype == 8;
     let source = if keep_q8 {
         WeightSource::Q8(bytes)
     } else {
@@ -468,7 +467,6 @@ impl Inkling2Model {
                 device.info.name
             )));
         }
-        let cpu_placement = placement == Placement::Cpu;
         let matmul = MatMul::new(Arc::clone(&device))
             .map_err(|error| vk_error(path, format!("MatMul init: {error}")))?;
         let weight = |name: &str, shape: &[usize], layer: Option<usize>| {
@@ -479,7 +477,6 @@ impl Inkling2Model {
                 shape,
                 &device,
                 placement.keeps_on_device(layer),
-                cpu_placement,
             )
         };
         let g = geometry;
