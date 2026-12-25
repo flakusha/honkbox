@@ -13,8 +13,8 @@ use crate::compute::MATMUL_Q6K_SPIRV;
 use crate::{
     VkError,
     compute::{
-        GpuBuffer, Kernel, MATMUL_NT_SPIRV, MATMUL_Q8_0_SPIRV, MATMUL_SPIRV, f32_bytes,
-        f32_from_bytes, spirv_words,
+        GpuBuffer, Kernel, MATMUL_IQ4_XS_SPIRV, MATMUL_NT_SPIRV, MATMUL_Q8_0_SPIRV, MATMUL_SPIRV,
+        f32_bytes, f32_from_bytes, spirv_words,
     },
     dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES},
     device::{CapacityRequirements, VulkanDevice},
@@ -28,6 +28,12 @@ use std::sync::{Arc, Mutex};
 
 /// `local_size.x` and `local_size.y` from `shaders/matmul.comp`.
 const TILE: u32 = 8;
+
+/// Values per GGML `IQ4_XS` super-block.
+const IQ4_XS_BLOCK_VALUES: usize = 256;
+/// Bytes per GGML `IQ4_XS` super-block: F16 `d`, 2-byte `scales_h`,
+/// 4 packed `scales_l` bytes and 128 nibble bytes.
+const IQ4_XS_BLOCK_BYTES: usize = 136;
 
 /// Values per GGML `Q4_K` super-block.
 #[cfg(feature = "shader-q4k")]
@@ -98,6 +104,9 @@ enum PreparedRhs {
     /// exact byte range is already safe for the shader's word-based reads.
     #[cfg(feature = "shader-q5k")]
     Q5KResident(GpuBuffer<'static>),
+    /// IQ4_XS super-blocks in file layout `[cols, inner]`, kept resident and
+    /// never materialized to f32. 136-byte blocks are 34 whole words.
+    Iq4XsResident(GpuBuffer<'static>),
 }
 
 /// rhs source for one dispatch: host bytes or an already-resident buffer.
@@ -151,6 +160,28 @@ impl PreparedMatMul {
     /// # Errors
     ///
     /// Shape/length/layout errors, plus any buffer allocation or upload failure.
+    /// Upload IQ4_XS-packed `rhs` super-blocks once. `rhs` is file-layout
+    /// `[cols, inner]` (one output row per `inner` values), contiguous along
+    /// `inner`, with 256 values per IQ4_XS block. The buffer stays resident and
+    /// is never materialized to f32.
+    ///
+    /// # Errors
+    ///
+    /// Shape/length/layout errors, plus any buffer allocation or upload failure.
+    pub fn resident_iq4_xs(
+        device: Arc<VulkanDevice>,
+        rhs: &[u8],
+        inner: usize,
+        cols: usize,
+    ) -> Result<Self, VkError> {
+        validated_iq4_xs_bytes(rhs, inner, cols)?;
+        Ok(Self {
+            rhs: PreparedRhs::Iq4XsResident(GpuBuffer::resident(device, rhs)?),
+            inner,
+            cols,
+        })
+    }
+
     pub fn resident_q8_0(
         device: Arc<VulkanDevice>,
         rhs: &[u8],
@@ -280,6 +311,20 @@ fn validated_bytes(rhs: &[f32], inner: usize, cols: usize) -> Result<Vec<u8>, Vk
         return Err(invalid_shape());
     }
     Ok(f32_bytes(rhs).to_vec())
+}
+
+fn validated_iq4_xs_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkError> {
+    if inner == 0 || cols == 0 || !inner.is_multiple_of(IQ4_XS_BLOCK_VALUES) {
+        return Err(invalid_shape());
+    }
+    let expected = (inner / IQ4_XS_BLOCK_VALUES)
+        .checked_mul(cols)
+        .and_then(|blocks| blocks.checked_mul(IQ4_XS_BLOCK_BYTES))
+        .ok_or_else(invalid_shape)?;
+    if rhs.len() != expected {
+        return Err(invalid_shape());
+    }
+    Ok(())
 }
 
 fn validated_q8_0_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkError> {
@@ -485,6 +530,7 @@ impl MatMulScratch {
 /// Reusable Vulkan pipeline for `C = A * B` (row-major f32 matrices).
 pub struct MatMul {
     kernel: Kernel,
+    iq4_xs_kernel: Kernel,
     q8_kernel: Kernel,
     #[cfg(feature = "shader-f16-storage")]
     f16_storage_kernel: Kernel,
@@ -500,6 +546,7 @@ pub struct MatMul {
 impl MatMul {
     /// Build the pipeline from the compile-time-embedded SPIR-V.
     pub fn new(device: Arc<VulkanDevice>) -> Result<Self, VkError> {
+        let iq4_xs_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_IQ4_XS_SPIRV))?;
         let q8_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_Q8_0_SPIRV))?;
         #[cfg(feature = "shader-f16-storage")]
         let f16_storage_kernel =
@@ -512,6 +559,7 @@ impl MatMul {
         let q5k_kernel = Kernel::new(Arc::clone(&device), &spirv_words(MATMUL_Q5K_SPIRV))?;
         Ok(Self {
             kernel: Kernel::new(device, &spirv_words(MATMUL_SPIRV))?,
+            iq4_xs_kernel,
             q8_kernel,
             #[cfg(feature = "shader-f16-storage")]
             f16_storage_kernel,
@@ -595,6 +643,9 @@ impl MatMul {
             #[cfg(feature = "shader-q5k")]
             PreparedRhs::Q5KResident(buffer) => {
                 self.run_rhs_q5k(lhs, buffer, rows, prepared.inner, prepared.cols)
+            }
+            PreparedRhs::Iq4XsResident(buffer) => {
+                self.run_rhs_iq4_xs(lhs, buffer, rows, prepared.inner, prepared.cols)
             }
         }
     }
@@ -985,6 +1036,90 @@ impl MatMul {
         lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.q6k_kernel.dispatch(
+            &[lhs_buf, rhs, out_buf, shape_buf],
+            sizes,
+            2,
+            output_bytes,
+            [groups_x, groups_y, 1],
+        )?;
+        if reused {
+            scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
+        }
+        drop(scratch);
+        Ok(f32_from_bytes(&bytes))
+    }
+
+    fn run_rhs_iq4_xs(
+        &self,
+        lhs: &[f32],
+        rhs: &GpuBuffer<'_>,
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        let rhs_elements = inner.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if rows == 0
+            || inner == 0
+            || cols == 0
+            || lhs.len() != lhs_len
+            || !inner.is_multiple_of(IQ4_XS_BLOCK_VALUES)
+        {
+            return Err(invalid_shape());
+        }
+        let rhs_bytes = rhs_elements / IQ4_XS_BLOCK_VALUES * IQ4_XS_BLOCK_BYTES;
+        let dims = [
+            u32::try_from(rows).map_err(|_| invalid_shape())?,
+            u32::try_from(inner).map_err(|_| invalid_shape())?,
+            u32::try_from(cols).map_err(|_| invalid_shape())?,
+        ];
+        let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let lhs_bytes = lhs_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let output_bytes = output_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let tile = usize::try_from(TILE).expect("8 fits usize");
+        let groups_x = u32::try_from(rows.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let groups_y = u32::try_from(cols.div_ceil(tile)).map_err(|_| invalid_shape())?;
+        let as_u64 = |len: usize| {
+            u64::try_from(len).map_err(|_| VkError::Device("matmul: buffer too large".into()))
+        };
+        self.iq4_xs_kernel
+            .device
+            .info
+            .admit(&CapacityRequirements {
+                workgroup_count: [groups_x, groups_y, 1],
+                storage_range: as_u64(lhs_bytes.max(rhs_bytes).max(output_bytes))?,
+                ..CapacityRequirements::default()
+            })?;
+
+        let lhs_data = f32_bytes(lhs);
+        let sizes = [
+            as_u64(lhs_bytes)?,
+            as_u64(rhs_bytes)?,
+            as_u64(output_bytes)?,
+            as_u64(dims_bytes.len())?,
+        ];
+        let mut scratch = self
+            .scratch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let device = &self.iq4_xs_kernel.device;
+        let mut allocs = 0u64;
+        MatMulScratch::ensure_slot(&mut scratch.lhs, device, lhs_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.output, device, output_bytes, &mut allocs)?;
+        MatMulScratch::ensure_slot(&mut scratch.shape, device, dims_bytes.len(), &mut allocs)?;
+        scratch.alloc_count += allocs;
+        let reused = allocs == 0;
+        let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
+        let out_buf = &scratch.output.as_ref().expect("ensured").buf;
+        let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
+        lhs_buf.write(lhs_data)?;
+        shape_buf.write(&dims_bytes)?;
+        let bytes = self.iq4_xs_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
             sizes,
             2,

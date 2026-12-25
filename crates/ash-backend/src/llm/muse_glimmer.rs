@@ -25,14 +25,17 @@
 use crate::checkpoint::{
     GgufMap, GgufTensor, GgufValue, decode_gguf_row, decode_gguf_tensor, row_block,
 };
+use crate::compute::f32_from_bytes;
 use crate::decoder_ops_gpu::{RmsNorm, SwiGlu};
+use crate::device::VulkanDevice;
 use crate::llm::qwen35::loader::{Qwen35Tokenizer, read_tokenizer};
 use crate::llm::state::check_cancel;
-use crate::matmul::MatMulNt;
+use crate::matmul::{MatMul, PreparedMatMul};
 use honkbox_llm_worker::{LlmError, RequestCancel};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Vendor spelling in real GGUFs (`general.architecture`).
 pub const ARCHITECTURE: &str = "muse-glimmer";
@@ -128,9 +131,8 @@ impl MuseGlimmerGeometry {
     }
 }
 
-/// One loaded Muse Glimmer checkpoint. Shared tables stay resident; layer
-/// weights are streamed from the GGUF on demand.
-#[derive(Debug)]
+/// One loaded Muse Glimmer checkpoint with quantized weights resident on the
+/// bound Vulkan device, never expanded to f32 on the host.
 pub struct MuseGlimmerModel {
     /// Validated geometry.
     pub geometry: MuseGlimmerGeometry,
@@ -138,26 +140,35 @@ pub struct MuseGlimmerModel {
     map: GgufMap,
     ones: Vec<f32>,
     output_norm: Vec<f32>,
-    /// `[hidden, vocab]` row-major f32 lm head.
-    output_head: Vec<f32>,
+    /// Q6_K (or f32) `[vocab, hidden]` lm head resident on device.
+    output_head: PreparedMatMul,
+    layers: Vec<LayerWeights>,
 }
 
-#[derive(Debug)]
+impl std::fmt::Debug for MuseGlimmerModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MuseGlimmerModel")
+            .field("geometry", &self.geometry)
+            .field("layers", &self.layers.len())
+            .finish_non_exhaustive()
+    }
+}
+
 struct LayerWeights {
     attn_norm: Vec<f32>,
     attn_post_norm: Vec<f32>,
-    q: Vec<f32>,
-    k: Vec<f32>,
-    v: Vec<f32>,
+    q: PreparedMatMul,
+    k: PreparedMatMul,
+    v: PreparedMatMul,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
-    gate: Vec<f32>,
-    wo: Vec<f32>,
+    gate: PreparedMatMul,
+    wo: PreparedMatMul,
     ffn_norm: Vec<f32>,
     ffn_post_norm: Vec<f32>,
-    ffn_gate: Vec<f32>,
-    ffn_up: Vec<f32>,
-    ffn_down: Vec<f32>,
+    ffn_gate: PreparedMatMul,
+    ffn_up: PreparedMatMul,
+    ffn_down: PreparedMatMul,
 }
 
 fn load_error(path: &Path, detail: impl std::fmt::Display) -> LlmError {
@@ -214,22 +225,50 @@ fn vector(path: &Path, map: &GgufMap, name: &str, len: usize) -> Result<Vec<f32>
         .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
 }
 
-/// `[out, in]` GGUF projection decoded in file order for [`MatMulNt`].
-fn matrix(
+/// Upload a GGUF projection in its file layout `[cols, inner]` to a resident
+/// quantized GPU buffer; f32 fixtures are transposed into `[inner, cols]` for
+/// the f32 matmul kernel. No f32 materialization for `IQ4_XS`, `Q5_K` or `Q6_K`.
+fn packed_matrix(
+    device: &Arc<VulkanDevice>,
     path: &Path,
     map: &GgufMap,
     name: &str,
     input: usize,
     output: usize,
-) -> Result<Vec<f32>, LlmError> {
+) -> Result<PreparedMatMul, LlmError> {
     let entry = tensor(path, map, name)?;
     check_dtype(path, entry)?;
     expect_shape(path, entry, &[input, output])?;
     let bytes = map
         .read_tensor(path, name)
         .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
-    decode_gguf_tensor(&bytes, entry)
-        .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
+    let device = Arc::clone(device);
+    let err = |detail: String| load_error(path, format!("tensor '{name}' {detail}"));
+    let prepared = match entry.dtype {
+        23 => PreparedMatMul::resident_iq4_xs(device, &bytes, input, output)
+            .map_err(|error| err(format!("IQ4_XS resident upload failed: {error}")))?,
+        13 => PreparedMatMul::resident_q5k(device, &bytes, input, output)
+            .map_err(|error| err(format!("Q5_K resident upload failed: {error}")))?,
+        14 => PreparedMatMul::resident_q6k(device, &bytes, input, output)
+            .map_err(|error| err(format!("Q6_K resident upload failed: {error}")))?,
+        0 => {
+            let values = f32_from_bytes(&bytes);
+            let mut transposed = vec![0.0; input * output];
+            for i in 0..input {
+                for c in 0..output {
+                    transposed[i * output + c] = values[c * input + i];
+                }
+            }
+            PreparedMatMul::resident(device, &transposed, input, output)
+                .map_err(|error| err(format!("f32 resident upload failed: {error}")))?
+        }
+        other => {
+            return Err(err(format!(
+                "dtype {other} has no GPU-resident Muse projection kernel"
+            )));
+        }
+    };
+    Ok(prepared)
 }
 
 fn metadata_prefix(map: &GgufMap) -> Result<&'static str, LlmError> {
@@ -454,13 +493,15 @@ fn validate_shapes(
 ///
 /// [`LlmError::Load`] for a non-52-layer header, wrong geometry/tensor shape,
 /// unsupported quant dtype, missing tokenizer or a read/decode failure.
-pub fn load(path: &Path) -> Result<(MuseGlimmerModel, Qwen35Tokenizer), LlmError> {
+pub fn load(
+    path: &Path,
+    device: &Arc<VulkanDevice>,
+) -> Result<(MuseGlimmerModel, Qwen35Tokenizer), LlmError> {
     let map = GgufMap::read(path)
         .map_err(|error| LlmError::Load(format!("ash-llm {}: {error}", path.display())))?;
     let geometry = read_geometry(&map, path)?;
     validate_shapes(path, &map, &geometry)?;
     let output_norm = vector(path, &map, "output_norm.weight", geometry.hidden)?;
-    let output_head = matrix(path, &map, "output.weight", geometry.hidden, geometry.vocab)?;
     let tokenizer = read_tokenizer(&map, path)?;
     if tokenizer.tokenizer.profile() != crate::tokenizer::TokenizerProfile::MuseGlimmer {
         return Err(load_error(
@@ -468,6 +509,73 @@ pub fn load(path: &Path) -> Result<(MuseGlimmerModel, Qwen35Tokenizer), LlmError
             "tokenizer.ggml.pre must be 'llama4' for muse-glimmer",
         ));
     }
+    let matmul = MatMul::new(Arc::clone(device))
+        .map_err(|error| load_error(path, format!("matmul init failed: {error}")))?;
+    let output_head = packed_matrix(
+        device,
+        path,
+        &map,
+        "output.weight",
+        geometry.hidden,
+        geometry.vocab,
+    )?;
+    let g = &geometry;
+    let mut layers = Vec::with_capacity(g.layers);
+    for il in 0..g.layers {
+        let p = |role: &str| format!("blk.{il}.{role}");
+        layers.push(LayerWeights {
+            attn_norm: vector(path, &map, &p("attn_norm.weight"), g.hidden)?,
+            attn_post_norm: vector(path, &map, &p("post_attention_norm.weight"), g.hidden)?,
+            q: packed_matrix(
+                device,
+                path,
+                &map,
+                &p("attn_q.weight"),
+                g.hidden,
+                g.q_width(),
+            )?,
+            k: packed_matrix(
+                device,
+                path,
+                &map,
+                &p("attn_k.weight"),
+                g.hidden,
+                g.kv_width(),
+            )?,
+            v: packed_matrix(
+                device,
+                path,
+                &map,
+                &p("attn_v.weight"),
+                g.hidden,
+                g.kv_width(),
+            )?,
+            q_norm: vector(path, &map, &p("attn_q_norm.weight"), g.head_dim)?,
+            k_norm: vector(path, &map, &p("attn_k_norm.weight"), g.head_dim)?,
+            gate: packed_matrix(
+                device,
+                path,
+                &map,
+                &p("attn_gate.weight"),
+                g.hidden,
+                g.q_width(),
+            )?,
+            wo: packed_matrix(
+                device,
+                path,
+                &map,
+                &p("attn_output.weight"),
+                g.q_width(),
+                g.hidden,
+            )?,
+            ffn_norm: vector(path, &map, &p("ffn_norm.weight"), g.hidden)?,
+            ffn_post_norm: vector(path, &map, &p("post_ffw_norm.weight"), g.hidden)?,
+            ffn_gate: packed_matrix(device, path, &map, &p("ffn_gate.weight"), g.hidden, g.ffn)?,
+            ffn_up: packed_matrix(device, path, &map, &p("ffn_up.weight"), g.hidden, g.ffn)?,
+            ffn_down: packed_matrix(device, path, &map, &p("ffn_down.weight"), g.ffn, g.hidden)?,
+        });
+    }
+    drop(matmul);
     Ok((
         MuseGlimmerModel {
             geometry,
@@ -476,34 +584,15 @@ pub fn load(path: &Path) -> Result<(MuseGlimmerModel, Qwen35Tokenizer), LlmError
             ones: vec![1.0; geometry.hidden],
             output_norm,
             output_head,
+            layers,
         },
         tokenizer,
     ))
 }
 
 impl MuseGlimmerModel {
-    /// Stream one layer's dequantized f32 weights in reference layout.
-    fn layer(&self, index: usize) -> Result<LayerWeights, LlmError> {
-        let g = &self.geometry;
-        let path = self.path.as_path();
-        let map = &self.map;
-        let p = |role: &str| format!("blk.{index}.{role}");
-        Ok(LayerWeights {
-            attn_norm: vector(path, map, &p("attn_norm.weight"), g.hidden)?,
-            attn_post_norm: vector(path, map, &p("post_attention_norm.weight"), g.hidden)?,
-            q: matrix(path, map, &p("attn_q.weight"), g.hidden, g.q_width())?,
-            k: matrix(path, map, &p("attn_k.weight"), g.hidden, g.kv_width())?,
-            v: matrix(path, map, &p("attn_v.weight"), g.hidden, g.kv_width())?,
-            q_norm: vector(path, map, &p("attn_q_norm.weight"), g.head_dim)?,
-            k_norm: vector(path, map, &p("attn_k_norm.weight"), g.head_dim)?,
-            gate: matrix(path, map, &p("attn_gate.weight"), g.hidden, g.q_width())?,
-            wo: matrix(path, map, &p("attn_output.weight"), g.q_width(), g.hidden)?,
-            ffn_norm: vector(path, map, &p("ffn_norm.weight"), g.hidden)?,
-            ffn_post_norm: vector(path, map, &p("post_ffw_norm.weight"), g.hidden)?,
-            ffn_gate: matrix(path, map, &p("ffn_gate.weight"), g.hidden, g.ffn)?,
-            ffn_up: matrix(path, map, &p("ffn_up.weight"), g.hidden, g.ffn)?,
-            ffn_down: matrix(path, map, &p("ffn_down.weight"), g.ffn, g.hidden)?,
-        })
+    fn layer(&self, index: usize) -> &LayerWeights {
+        &self.layers[index]
     }
 
     /// Decode exactly one row of `token_embd.weight` without loading the table.
@@ -610,8 +699,8 @@ impl MuseGlimmerState {
 
 /// Device-bound primitives for one Muse Glimmer session.
 pub struct MuseGlimmerOps<'a> {
-    /// Dense projection kernel (all projections dispatch here).
-    pub matmul: &'a MatMulNt,
+    /// Resident quantized projection kernel (all projections dispatch here).
+    pub matmul: &'a MatMul,
     /// Device RMSNorm/QK-norm pipeline.
     pub rms_norm: &'a RmsNorm,
     /// Device SwiGLU pipeline.
@@ -621,12 +710,10 @@ pub struct MuseGlimmerOps<'a> {
 fn project(
     ops: &MuseGlimmerOps<'_>,
     input: &[f32],
-    rhs: &[f32],
-    inner: usize,
-    cols: usize,
+    rhs: &PreparedMatMul,
 ) -> Result<Vec<f32>, LlmError> {
     ops.matmul
-        .run(input, rhs, 1, inner, cols)
+        .run_prepared(rhs, input, 1)
         .map_err(|error| LlmError::Decode(error.to_string()))
 }
 
@@ -708,10 +795,6 @@ fn attend(q: &[f32], layer: &LayerKv, geometry: &MuseGlimmerGeometry) -> Vec<f32
     out
 }
 
-// ponytail: split the 5.4 GiB f32 lm head into <1 GiB rhs slices to stay
-// under Vulkan maxStorageBufferRange (4 GiB on RX 7900 XTX).
-const HEAD_COLS_PER_CHUNK: usize = 32_768;
-
 /// Decode `tokens` into `state` and return the final token's logits.
 ///
 /// Every dense projection, norm and SwiGLU runs on the bound Vulkan device; a
@@ -735,11 +818,11 @@ pub fn decode_tokens(
         let position = state.len as u64;
         let mut cur = norm(ops, &model.embedding_row(token)?, &model.ones, g.rms_eps)?;
         for il in 0..g.layers {
-            let w = model.layer(il)?;
+            let w = model.layer(il);
             let attn_inp = norm(ops, &cur, &w.attn_norm, g.rms_eps)?;
-            let mut q = project(ops, &attn_inp, &w.q, g.hidden, g.q_width())?;
-            let mut k = project(ops, &attn_inp, &w.k, g.hidden, g.kv_width())?;
-            let v = project(ops, &attn_inp, &w.v, g.hidden, g.kv_width())?;
+            let mut q = project(ops, &attn_inp, &w.q)?;
+            let mut k = project(ops, &attn_inp, &w.k)?;
+            let v = project(ops, &attn_inp, &w.v)?;
             q = qk_norm(ops, &q, g.heads, g.head_dim, &w.q_norm, g.rms_eps)?;
             k = qk_norm(ops, &k, g.kv_heads, g.head_dim, &w.k_norm, g.rms_eps)?;
             if g.swa_pattern[il] {
@@ -757,31 +840,26 @@ pub fn decode_tokens(
                 layer_kv.v.drain(..layer_kv.v.len() - keep);
             }
             let mut attn_out = attend(&q, layer_kv, g);
-            let gate = project(ops, &attn_inp, &w.gate, g.hidden, g.q_width())?;
+            let gate = project(ops, &attn_inp, &w.gate)?;
             for (value, &g_value) in attn_out.iter_mut().zip(&gate) {
                 *value *= 1.0 / (1.0 + (-g_value).exp());
             }
-            let o = project(ops, &attn_out, &w.wo, g.q_width(), g.hidden)?;
+            let o = project(ops, &attn_out, &w.wo)?;
             let o = norm(ops, &o, &w.attn_post_norm, POST_NORM_EPS)?;
             let ffn_inp: Vec<f32> = o.iter().zip(&cur).map(|(&a, &b)| a + b).collect();
             let ffn_normed = norm(ops, &ffn_inp, &w.ffn_norm, g.rms_eps)?;
-            let gate = project(ops, &ffn_normed, &w.ffn_gate, g.hidden, g.ffn)?;
-            let up = project(ops, &ffn_normed, &w.ffn_up, g.hidden, g.ffn)?;
+            let gate = project(ops, &ffn_normed, &w.ffn_gate)?;
+            let up = project(ops, &ffn_normed, &w.ffn_up)?;
             let activated = ops
                 .swiglu
                 .run(&gate, &up)
                 .map_err(|error| LlmError::Decode(error.to_string()))?;
-            let down = project(ops, &activated, &w.ffn_down, g.ffn, g.hidden)?;
+            let down = project(ops, &activated, &w.ffn_down)?;
             let down = norm(ops, &down, &w.ffn_post_norm, POST_NORM_EPS)?;
             cur = down.iter().zip(&ffn_inp).map(|(&a, &b)| a + b).collect();
         }
         let normalized = norm(ops, &cur, &model.output_norm, g.rms_eps)?;
-        logits = Vec::with_capacity(g.vocab);
-        for start in (0..g.vocab).step_by(HEAD_COLS_PER_CHUNK) {
-            let end = (start + HEAD_COLS_PER_CHUNK).min(g.vocab);
-            let rhs = &model.output_head[start * g.hidden..end * g.hidden];
-            logits.extend(project(ops, &normalized, rhs, g.hidden, end - start)?);
-        }
+        logits = project(ops, &normalized, &model.output_head)?;
         let cap = g.final_logit_softcapping;
         for value in &mut logits {
             *value = cap * (*value * g.logit_scale / cap).tanh();

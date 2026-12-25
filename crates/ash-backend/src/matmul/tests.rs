@@ -887,3 +887,82 @@ fn q5k_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
         assert_close(&via_resident, &expected, 1e-4, 1e-3);
     }
 }
+
+#[allow(clippy::cast_possible_truncation)]
+fn iq4_xs_test_bytes(inner: usize, cols: usize) -> Vec<u8> {
+    assert_eq!(inner % IQ4_XS_BLOCK_VALUES, 0);
+    let mut seed = 0x1234_5678u32;
+    let mut bytes = Vec::with_capacity(cols * inner / IQ4_XS_BLOCK_VALUES * IQ4_XS_BLOCK_BYTES);
+    for _ in 0..cols * inner / IQ4_XS_BLOCK_VALUES {
+        let mut block = [0u8; IQ4_XS_BLOCK_BYTES];
+        // d = 0.5 exact in f16; scales_h/scales_l/quants vary per block.
+        block[..2].copy_from_slice(&0x3800u16.to_le_bytes());
+        for byte in &mut block[2..] {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (seed >> 16) as u8;
+        }
+        bytes.extend_from_slice(&block);
+    }
+    bytes
+}
+
+#[test]
+fn iq4_xs_rejects_malformed_blocks() {
+    let block = [0u8; IQ4_XS_BLOCK_BYTES];
+    assert!(validated_iq4_xs_bytes(&block, 256, 1).is_ok());
+    assert!(
+        validated_iq4_xs_bytes(&block[..IQ4_XS_BLOCK_BYTES - 1], 256, 1).is_err(),
+        "truncated payload"
+    );
+    let mut trailing = block.to_vec();
+    trailing.push(0);
+    assert!(
+        validated_iq4_xs_bytes(&trailing, 256, 1).is_err(),
+        "trailing bytes"
+    );
+    assert!(
+        validated_iq4_xs_bytes(&block, 128, 2).is_err(),
+        "inner must be a multiple of 256"
+    );
+    assert!(validated_iq4_xs_bytes(&block, 0, 1).is_err(), "zero inner");
+    assert!(validated_iq4_xs_bytes(&block, 256, 0).is_err(), "zero cols");
+}
+
+#[allow(clippy::cast_precision_loss)]
+#[test]
+fn iq4_xs_matmul_matches_cpu_dequant_reference_on_vulkan_device() {
+    let device = match VulkanDevice::headless() {
+        Ok(device) => Arc::new(device),
+        Err(VkError::Loader(_) | VkError::NoDevices | VkError::NoComputeQueue) => {
+            eprintln!("skipping: no usable Vulkan environment");
+            return;
+        }
+        Err(e) => panic!("vulkan api failed: {e:?}"),
+    };
+    let kernel = MatMul::new(Arc::clone(&device)).expect("pipeline creation");
+    for (rows, inner, cols) in [
+        (1usize, 256usize, 1usize),
+        (1usize, 256usize, 5usize),
+        (3usize, 512usize, 9usize),
+    ] {
+        let lhs: Vec<f32> = (0..rows * inner)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.03125)
+            .collect();
+        let packed = iq4_xs_test_bytes(inner, cols);
+        let mut file = vec![0.0f32; inner * cols];
+        crate::checkpoint::decode_gguf_row(23, &packed, &mut file).expect("iq4_xs dequant");
+        let mut dequant_ref = vec![0.0f32; inner * cols];
+        for row in 0..cols {
+            for column in 0..inner {
+                dequant_ref[column * cols + row] = file[row * inner + column];
+            }
+        }
+        let expected = cpu_matmul_ref(&lhs, &dequant_ref, rows, inner, cols);
+        let resident = PreparedMatMul::resident_iq4_xs(Arc::clone(&device), &packed, inner, cols)
+            .expect("resident iq4_xs rhs");
+        let actual = kernel
+            .run_prepared(&resident, &lhs, rows)
+            .expect("iq4_xs gpu dispatch");
+        assert_close(&actual, &expected, 1e-4, 1e-3);
+    }
+}

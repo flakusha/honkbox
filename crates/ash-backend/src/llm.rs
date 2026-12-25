@@ -34,7 +34,7 @@ use crate::llm::qwen35::{
     DecoderOps, Qwen35DenseState, ResidentWeights, prepare_logits, project_logits_gpu_prepared,
 };
 use crate::llm::sampling::{StopRules, TokenSampler, validate_request};
-use crate::matmul::{MatMul, MatMulNt, PreparedMatMul};
+use crate::matmul::{MatMul, PreparedMatMul};
 use crate::tokenizer::{ChatMessage as TemplateMessage, ChatRole, Tokenizer};
 use honkbox_llm_worker::{
     ChatMessage, ChatRequest, ChatResponse, LlmError, LlmPipeline, LogitsDump, LogitsStep,
@@ -939,7 +939,7 @@ impl Qwen4Session {
 pub(crate) struct MuseGlimmerSession {
     state: muse_glimmer::MuseGlimmerState,
     logits: Vec<f32>,
-    matmul: MatMulNt,
+    matmul: MatMul,
     rms_norm: RmsNorm,
     swiglu: SwiGlu,
 }
@@ -952,8 +952,8 @@ impl MuseGlimmerSession {
         cancel: &RequestCancel,
         cached: Option<(muse_glimmer::MuseGlimmerState, usize, Vec<f32>)>,
     ) -> Result<Self, LlmError> {
-        let matmul = MatMulNt::new(Arc::clone(device))
-            .map_err(|error| LlmError::Decode(error.to_string()))?;
+        let matmul =
+            MatMul::new(Arc::clone(device)).map_err(|error| LlmError::Decode(error.to_string()))?;
         let rms_norm = RmsNorm::new(Arc::clone(device))
             .map_err(|error| LlmError::Decode(error.to_string()))?;
         let swiglu =
@@ -1058,7 +1058,7 @@ impl AshLlmPipeline {
                 (RuntimeModel::Qwen4(Box::new(model)), tokenizer)
             }
             muse_glimmer::ARCHITECTURE | muse_glimmer::CANONICAL_ARCHITECTURE => {
-                let (model, tokenizer) = muse_glimmer::load(path)?;
+                let (model, tokenizer) = muse_glimmer::load(path, &device)?;
                 (RuntimeModel::MuseGlimmer(Box::new(model)), tokenizer)
             }
             inkling2::ARCHITECTURE => {

@@ -1,0 +1,62 @@
+// Provenance: original (fused IQ4_XS dequant + row-major GEMM); IQ4_XS block
+// layout and `kvalues_iq4nl` from pinned MIT llama.cpp ggml/include/ggml-common.h
+// and ggml/src/ggml-quants.c (dequantize_row_iq4_xs).
+// Written from first principles with checked Vulkan buffers.
+// License: AGPL-3.0-or-later via REUSE.toml (repo has no per-file SPDX headers).
+#version 450
+
+// One thread per output element. rhs is IQ4_XS super-blocks in file layout
+// [n, k] (n output rows, k input cols), contiguous along k; k is a multiple
+// of 256. lhs is F32, accumulation is F32, output is F32.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer Left { float lhs[]; };
+layout(std430, binding = 1) readonly buffer RightPacked { uint rhs_words[]; };
+layout(std430, binding = 2) buffer Out { float result[]; };
+layout(std430, binding = 3) readonly buffer Shape { uint dims[3]; }; // m, k, n
+
+// One GGML IQ4_XS super-block: 256 values in 136 bytes (34 whole words).
+const uint IQ4_XS_VALUES = 256u;
+const uint IQ4_XS_BYTES = 136u;
+const float IQ4_NL_TABLE[16] = float[16](
+    -127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0,
+    1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0
+);
+
+uint byte_at(uint byte_index) {
+    uint word = rhs_words[byte_index >> 2u];
+    return (word >> ((byte_index & 3u) * 8u)) & 0xffu;
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    uint col = gl_GlobalInvocationID.y;
+    uint m = dims[0];
+    uint k = dims[1];
+    uint n = dims[2];
+    if (row >= m || col >= n) {
+        return;
+    }
+    uint blocks_per_row = k / IQ4_XS_VALUES;
+    uint row_block_base = col * blocks_per_row;
+    float sum = 0.0;
+    for (uint b = 0u; b < blocks_per_row; ++b) {
+        uint base = (row_block_base + b) * IQ4_XS_BYTES;
+        float d = unpackHalf2x16(byte_at(base) | (byte_at(base + 1u) << 8u)).x;
+        uint scales_h = byte_at(base + 2u) | (byte_at(base + 3u) << 8u);
+        uint k_base = b * IQ4_XS_VALUES;
+        for (uint ib = 0u; ib < 8u; ++ib) {
+            uint low = (byte_at(base + 4u + (ib >> 1u)) >> ((ib & 1u) * 4u)) & 0xfu;
+            uint ls = low | (((scales_h >> (2u * ib)) & 3u) << 4u);
+            float scale = d * (float(ls) - 32.0);
+            uint qs_base = base + 8u + ib * 16u;
+            uint k_ib = k_base + ib * 32u;
+            for (uint l = 0u; l < 16u; ++l) {
+                uint q = byte_at(qs_base + l);
+                sum += lhs[row * k + k_ib + l] * (scale * IQ4_NL_TABLE[q & 0xfu]);
+                sum += lhs[row * k + k_ib + 16u + l] * (scale * IQ4_NL_TABLE[q >> 4u]);
+            }
+        }
+    }
+    result[row * n + col] = sum;
+}

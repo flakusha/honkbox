@@ -284,7 +284,8 @@ fn non_52_layer_header_is_a_named_refusal() {
         kvs_for(ARCHITECTURE, 51, &swa_pattern_u32(), "llama4"),
         common_tensors(),
     );
-    let error = load(&scratch.path).expect_err("51 layers must be refused");
+    let Some(device) = device() else { return };
+    let error = load(&scratch.path, &device).expect_err("51 layers must be refused");
     let LlmError::Load(text) = error else {
         panic!("expected LlmError::Load, got {error:?}");
     };
@@ -297,7 +298,8 @@ fn wrong_tensor_geometry_is_a_named_refusal() {
     let mut tensors = common_tensors();
     tensors[0] = f32_tensor("token_embd.weight", &[HIDDEN, VOCAB + 1], 1);
     let scratch = fixture(common_kvs(), tensors);
-    let error = load(&scratch.path).expect_err("wrong vocab width must be refused");
+    let Some(device) = device() else { return };
+    let error = load(&scratch.path, &device).expect_err("wrong vocab width must be refused");
     let LlmError::Load(text) = error else {
         panic!("expected LlmError::Load, got {error:?}");
     };
@@ -316,7 +318,8 @@ fn wrong_swa_pattern_length_is_a_named_refusal() {
         ),
         common_tensors(),
     );
-    let error = load(&scratch.path).expect_err("short SWA pattern must be refused");
+    let Some(device) = device() else { return };
+    let error = load(&scratch.path, &device).expect_err("short SWA pattern must be refused");
     let LlmError::Load(text) = error else {
         panic!("expected LlmError::Load, got {error:?}");
     };
@@ -335,7 +338,8 @@ fn wrong_tokenizer_pre_is_a_named_refusal() {
         ),
         common_tensors(),
     );
-    let error = load(&scratch.path).expect_err("wrong pre must be refused");
+    let Some(device) = device() else { return };
+    let error = load(&scratch.path, &device).expect_err("wrong pre must be refused");
     let LlmError::Load(text) = error else {
         panic!("expected LlmError::Load, got {error:?}");
     };

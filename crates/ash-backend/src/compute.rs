@@ -21,6 +21,8 @@ pub(crate) static ELEMENTWISE_SPIRV: &[u8] =
 pub(crate) static MATMUL_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul.spv"));
 pub(crate) static MATMUL_NT_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/matmul_nt.spv"));
+pub(crate) static MATMUL_IQ4_XS_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_iq4_xs.spv"));
 pub(crate) static MATMUL_Q8_0_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q8_0.spv"));
 #[cfg(feature = "shader-q4k")]
