@@ -451,14 +451,41 @@ pub fn mmproj(name: &str, file_type: u32) -> GgufHeader {
         .u32("clip.vision.projection_dim", 2048)
 }
 
-/// `Muse-Glimmer-30B`: the vendor spells the arch `muse_glimmer` (the GGUF
-/// header form; `metadata.rs` also accepts `muse-glimmer`). Numbers per
-/// REVIEW-llm-plan-muse-glimmer-2026-12-20 `:25-26` and plan
-/// PLAN-inkling-nemochonk `:490-495`: dense 52 layers (`case 52:
-/// LLM_TYPE_30B`), a "120K+" context claim — 131072 used here; no real
-/// header has been read yet (REVIEW `:74`), so these are claim-shaped, not
-/// captured. Quant 15 follows the sibling shortlist fixtures.
+/// `Muse-Glimmer-1.5-30B` header captured from the local GGUF
+/// `models--AtomicChat--Muse-Glimmer-1.5-30B-Uncensored-GGUF/blobs/858bb9a4...70365d`
+/// (sha256 `858bb9a45458b1e81eb45352596f79bca67a1d6d27cd64717c951260ee70365d`,
+/// 15218454048 B, 731 tensors; `.tmp/gguf_header.py --full`,
+/// `.tmp/intercom/INTAKE-step0-headers-2026-12-25.md:18,37-39`).
+/// The real header spells the architecture `muse-glimmer`; `metadata.rs:372`
+/// also accepts the canonical `muse_glimmer` id. Header-only, no weights.
 #[must_use]
 pub fn muse_glimmer() -> GgufHeader {
-    landscape("muse_glimmer", 52, 131_072, 15, "Muse-Glimmer-30B")
+    landscape("muse-glimmer", 52, 1_048_576, 30, "Muse-Glimmer-1.5-30B")
+        .str("general.size_label", "28B")
+        .str("general.license", "apache-2.0")
+        .u32("general.quantization_version", 2)
+        .u32("muse-glimmer.embedding_length", 6656)
+        .u32("muse-glimmer.feed_forward_length", 19968)
+        .u32("muse-glimmer.attention.head_count", 32)
+        .u32("muse-glimmer.attention.head_count_kv", 2)
+        .f32("muse-glimmer.rope.freq_base", 500_000.0)
+        .f32("muse-glimmer.attention.layer_norm_rms_epsilon", 1e-5)
+        .u32("muse-glimmer.attention.key_length", 128)
+        .u32("muse-glimmer.attention.value_length", 128)
+        .f32("muse-glimmer.final_logit_softcapping", 20.0)
+        .f32("muse-glimmer.logit_scale", 0.196_116_14)
+        .u32("muse-glimmer.attention.sliding_window", 2048)
+        // SWA-4 pattern repeated over all 52 layers (13 x [1, 1, 1, 0]).
+        .u32s(
+            "muse-glimmer.attention.sliding_window_pattern",
+            &[1, 1, 1, 0].repeat(13),
+        )
+        .str("tokenizer.ggml.model", "gpt2")
+        .str("tokenizer.ggml.pre", "llama4")
+        .u32("tokenizer.ggml.bos_token_id", 200_000)
+        .u32("tokenizer.ggml.eos_token_id", 200_001)
+        .u32("tokenizer.ggml.padding_token_id", 200_018)
+        .u32("tokenizer.ggml.eot_token_id", 200_008)
+        .u32("tokenizer.ggml.add_bos_token", 1)
+        .u32("tokenizer.ggml.add_sep_token", 0)
 }

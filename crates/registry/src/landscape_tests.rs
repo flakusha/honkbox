@@ -224,19 +224,52 @@ fn shortlist_fixtures_classify_and_report_geometry() {
     }
 }
 
-/// `Muse-Glimmer-30B` classifies as an LLM through the generic GGUF path:
-/// exactly one entry, `kind == Llm`, the raw header architecture is
-/// preserved while `family_id` normalizes to `muse_glimmer`, and the
-/// vendor-spelled `muse-glimmer` header (REVIEW :25, metadata.rs:216-218)
-/// behaves identically. Geometry per REVIEW :26 / plan :490-495.
+/// `Muse-Glimmer-1.5-30B` header facts from the local GGUF
+/// (sha256 `858bb9a45458b1e81eb45352596f79bca67a1d6d27cd64717c951260ee70365d`,
+/// `.tmp/intercom/INTAKE-step0-headers-2026-12-25.md:37-39`): both spellings
+/// classify as an LLM through the generic GGUF path, preserving the raw
+/// architecture while `family_id` normalizes to `muse_glimmer`.
 #[test]
 fn muse_glimmer_fixture_classifies_as_llm_with_canonical_family() {
-    for arch in ["muse_glimmer", "muse-glimmer"] {
-        let header = muse_glimmer().str("general.architecture", arch);
+    for arch in ["muse-glimmer", "muse_glimmer"] {
+        // Rewrite the captured `muse-glimmer.*` prefix so each spelling is
+        // genuinely probed with matching `<arch>.*` keys.
+        let header = GgufHeader {
+            kvs: muse_glimmer()
+                .kvs
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = match value {
+                        Kv::Str(s) if s == "muse-glimmer" => Kv::Str(arch.to_owned()),
+                        other => other,
+                    };
+                    (key.replace("muse-glimmer", arch), value)
+                })
+                .collect(),
+            tensors: Vec::new(),
+        };
+        let has = |key: &str, value: Kv| {
+            assert!(
+                header.kvs.iter().any(|(k, v)| k == key && *v == value),
+                "{arch}: missing {key} = {value:?}"
+            );
+        };
+        has("tokenizer.ggml.model", Kv::Str("gpt2".into()));
+        has("tokenizer.ggml.pre", Kv::Str("llama4".into()));
+        has("general.license", Kv::Str("apache-2.0".into()));
+        has(&format!("{arch}.embedding_length"), Kv::U32(6656));
+        has(&format!("{arch}.feed_forward_length"), Kv::U32(19968));
+        has(&format!("{arch}.attention.head_count"), Kv::U32(32));
+        has(&format!("{arch}.attention.head_count_kv"), Kv::U32(2));
+        has(&format!("{arch}.attention.sliding_window"), Kv::U32(2048));
+        has(
+            &format!("{arch}.attention.sliding_window_pattern"),
+            Kv::U32Array([1, 1, 1, 0].repeat(13)),
+        );
         let bytes = header.bytes();
         let root = LlmRoot::new(
             "muse-glimmer",
-            &[("Muse-Glimmer-30B.gguf", bytes.as_slice())],
+            &[("Muse-Glimmer-1.5-30B.gguf", bytes.as_slice())],
         );
         let entries = root.catalog();
         assert_eq!(entries.len(), 1, "{arch}: {entries:?}");
@@ -245,20 +278,28 @@ fn muse_glimmer_fixture_classifies_as_llm_with_canonical_family() {
         let Some(ModelFileMetadata::Gguf(meta)) = entry.metadata.as_ref() else {
             panic!("{arch}: expected gguf metadata, got {:?}", entry.metadata);
         };
-        // The probe normalizes the architecture spelling at read time, so
-        // both spellings land on the canonical raw value.
-        assert_eq!(meta.architecture.as_deref(), Some("muse_glimmer"), "{arch}");
+        assert_eq!(meta.architecture.as_deref(), Some(arch), "{arch}");
         assert_eq!(
             entry.metadata.as_ref().map(ModelFileMetadata::family_id),
             Some(Some("muse_glimmer")),
             "{arch}"
         );
-        assert_eq!(meta.context_length, Some(131_072), "{arch}");
+        assert_eq!(meta.name.as_deref(), Some("Muse-Glimmer-1.5-30B"), "{arch}");
+        assert_eq!(meta.context_length, Some(1_048_576), "{arch}");
+        assert_eq!(meta.file_type, Some(30), "{arch}");
+        assert_eq!(meta.quant_label(), Some("IQ4_XS"), "{arch}");
+        assert_eq!(meta.quantization_version, Some(2), "{arch}");
         assert_eq!(
             meta.arch.as_ref().and_then(|arch| arch.block_count),
             Some(52),
             "{arch}"
         );
+        let geometry = meta.geometry.as_ref().expect("geometry");
+        assert_eq!(geometry.embedding_length, Some(6656), "{arch}");
+        assert_eq!(geometry.head_count, Some(32), "{arch}");
+        assert_eq!(geometry.head_count_kv, Some(2), "{arch}");
+        assert_eq!(geometry.key_length, Some(128), "{arch}");
+        assert_eq!(geometry.value_length, Some(128), "{arch}");
     }
 }
 
