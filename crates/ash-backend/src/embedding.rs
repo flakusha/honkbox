@@ -87,7 +87,7 @@ impl Embedding {
             .iter()
             .flat_map(|id| id.to_le_bytes())
             .collect::<Vec<u8>>();
-        let table_buf = GpuBuffer::new(&self.kernel.device, &f32_bytes(table))?;
+        let table_buf = GpuBuffer::new(&self.kernel.device, f32_bytes(table))?;
         let ids_buf = GpuBuffer::new(&self.kernel.device, &ids_bytes_vec)?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; output_bytes])?;
         let params_buf = GpuBuffer::new(&self.kernel.device, &params)?;

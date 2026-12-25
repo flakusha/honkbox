@@ -266,6 +266,10 @@ const IQ3_XXS_GRID: [u32; 256] = [
 /// `Q2_K` (10), `Q3_K` (11), `Q4_K` (12), `Q5_K` (13), `Q6_K` (14),
 /// `IQ2_XS` (17), `IQ3_XXS` (18), `IQ4_NL` (20), `IQ4_XS` (23),
 /// BF16 (30), `MXFP4` (39) and `NVFP4` (40).
+// ponytail: block-aligned thread chunks capped at 8 workers; raise the cap
+// if debug-build dequant on >8 cores becomes the measured bottleneck.
+const MIN_BLOCKS_PER_WORKER: usize = 4096;
+
 pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f32>> {
     let elements = checked_elements(tensor)?;
     if bytes.len() != tensor.byte_len {
@@ -302,6 +306,35 @@ pub fn decode_gguf_tensor(bytes: &[u8], tensor: &GgufTensor) -> io::Result<Vec<f
             bytes.len()
         )));
     }
+    let max_workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(8);
+    let workers = (blocks / MIN_BLOCKS_PER_WORKER).clamp(1, max_workers);
+    if workers == 1 {
+        return decode_slice(bytes, elements, tensor);
+    }
+    let mut slots: Vec<Option<io::Result<Vec<f32>>>> = (0..workers).map(|_| None).collect();
+    let blocks_per = blocks.div_ceil(workers);
+    std::thread::scope(|scope| {
+        for (worker, slot) in slots.iter_mut().enumerate() {
+            let start = worker * blocks_per;
+            if start >= blocks {
+                break;
+            }
+            let end = (start + blocks_per).min(blocks);
+            let chunk = &bytes[start * bytes_per_block..end * bytes_per_block];
+            let chunk_elements = (end - start) * values_per_block;
+            scope.spawn(move || *slot = Some(decode_slice(chunk, chunk_elements, tensor)));
+        }
+    });
+    let mut out = Vec::with_capacity(elements);
+    for slot in slots {
+        out.extend(slot.unwrap_or_else(|| unreachable!("every worker ran"))?);
+    }
+    Ok(out)
+}
+
+fn decode_slice(bytes: &[u8], elements: usize, tensor: &GgufTensor) -> io::Result<Vec<f32>> {
     if let Some(decode) = block_decoder(tensor.dtype) {
         return decode(bytes, elements, &tensor.name);
     }

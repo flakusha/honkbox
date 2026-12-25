@@ -13,7 +13,8 @@ use crate::compute::MATMUL_Q6K_SPIRV;
 use crate::{
     VkError,
     compute::{
-        GpuBuffer, Kernel, MATMUL_Q8_0_SPIRV, MATMUL_SPIRV, f32_bytes, f32_from_bytes, spirv_words,
+        GpuBuffer, Kernel, MATMUL_NT_SPIRV, MATMUL_Q8_0_SPIRV, MATMUL_SPIRV, f32_bytes,
+        f32_from_bytes, spirv_words,
     },
     dequant_q8_0::{Q8_0_BLOCK_BYTES, Q8_0_BLOCK_VALUES},
     device::{CapacityRequirements, VulkanDevice},
@@ -278,7 +279,7 @@ fn validated_bytes(rhs: &[f32], inner: usize, cols: usize) -> Result<Vec<u8>, Vk
     if inner == 0 || cols == 0 || rhs.len() != rhs_len {
         return Err(invalid_shape());
     }
-    Ok(f32_bytes(rhs))
+    Ok(f32_bytes(rhs).to_vec())
 }
 
 fn validated_q8_0_bytes(rhs: &[u8], inner: usize, cols: usize) -> Result<(), VkError> {
@@ -552,7 +553,7 @@ impl MatMul {
         inner: usize,
         cols: usize,
     ) -> Result<Vec<f32>, VkError> {
-        self.run_rhs_bytes(lhs, &f32_bytes(rhs), rows, inner, cols)
+        self.run_rhs_bytes(lhs, f32_bytes(rhs), rows, inner, cols)
     }
 
     /// Multiply `lhs` (rows × inner) by a [`PreparedMatMul`] rhs.
@@ -804,7 +805,7 @@ impl MatMul {
         let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
         let out_buf = &scratch.output.as_ref().expect("ensured").buf;
         let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
-        lhs_buf.write(&lhs_data)?;
+        lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.q8_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
@@ -892,7 +893,7 @@ impl MatMul {
         let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
         let out_buf = &scratch.output.as_ref().expect("ensured").buf;
         let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
-        lhs_buf.write(&lhs_data)?;
+        lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.q4k_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
@@ -981,7 +982,7 @@ impl MatMul {
         let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
         let out_buf = &scratch.output.as_ref().expect("ensured").buf;
         let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
-        lhs_buf.write(&lhs_data)?;
+        lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.q6k_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
@@ -1069,7 +1070,7 @@ impl MatMul {
         let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
         let out_buf = &scratch.output.as_ref().expect("ensured").buf;
         let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
-        lhs_buf.write(&lhs_data)?;
+        lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.q5k_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
@@ -1155,7 +1156,7 @@ impl MatMul {
         let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
         let out_buf = &scratch.output.as_ref().expect("ensured").buf;
         let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
-        lhs_buf.write(&lhs_data)?;
+        lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = self.f16_storage_kernel.dispatch(
             &[lhs_buf, rhs, out_buf, shape_buf],
@@ -1250,7 +1251,7 @@ impl MatMul {
         let lhs_buf = &scratch.lhs.as_ref().expect("ensured").buf;
         let out_buf = &scratch.output.as_ref().expect("ensured").buf;
         let shape_buf = &scratch.shape.as_ref().expect("ensured").buf;
-        lhs_buf.write(&lhs_data)?;
+        lhs_buf.write(lhs_data)?;
         shape_buf.write(&dims_bytes)?;
         let bytes = match rhs {
             Rhs::Bytes(rhs) => {
@@ -1275,6 +1276,88 @@ impl MatMul {
             scratch.reused_upload_bytes += (lhs_data.len() + dims_bytes.len()) as u64;
         }
         drop(scratch);
+        Ok(f32_from_bytes(&bytes))
+    }
+}
+
+/// Row-major `C = A * B` where `B` is stored in GGUF file order `[cols, inner]`.
+///
+/// Avoids transposing multi-gigabyte decoded GGUF weights on the host.
+pub struct MatMulNt {
+    kernel: Kernel,
+}
+
+impl MatMulNt {
+    /// Build the pipeline from the compile-time-embedded SPIR-V.
+    pub fn new(device: Arc<VulkanDevice>) -> Result<Self, VkError> {
+        Ok(Self {
+            kernel: Kernel::new(device, &spirv_words(MATMUL_NT_SPIRV))?,
+        })
+    }
+
+    /// Multiply `lhs` (`rows x inner`) by `rhs` stored as `[cols, inner]`.
+    ///
+    /// # Errors
+    ///
+    /// Shape/layout errors or any Vulkan dispatch failure.
+    pub fn run(
+        &self,
+        lhs: &[f32],
+        rhs: &[f32],
+        rows: usize,
+        inner: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>, VkError> {
+        let lhs_len = rows.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let rhs_len = cols.checked_mul(inner).ok_or_else(invalid_shape)?;
+        let output_len = rows.checked_mul(cols).ok_or_else(invalid_shape)?;
+        if rows == 0 || inner == 0 || cols == 0 || lhs.len() != lhs_len || rhs.len() != rhs_len {
+            return Err(invalid_shape());
+        }
+        let as_u32 = |v: usize| u32::try_from(v).map_err(|_| invalid_shape());
+        let dims = [as_u32(rows)?, as_u32(inner)?, as_u32(cols)?];
+        let dims_bytes: Vec<u8> = dims.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let as_u64 = |v: usize| {
+            u64::try_from(v).map_err(|_| VkError::Device("matmul_nt: buffer too large".into()))
+        };
+        let output_byte_len = output_len
+            .checked_mul(size_of::<f32>())
+            .ok_or_else(invalid_shape)?;
+        let lhs_bytes = as_u64(
+            lhs_len
+                .checked_mul(size_of::<f32>())
+                .ok_or_else(invalid_shape)?,
+        )?;
+        let rhs_bytes = as_u64(
+            rhs_len
+                .checked_mul(size_of::<f32>())
+                .ok_or_else(invalid_shape)?,
+        )?;
+        let output_bytes = as_u64(output_byte_len)?;
+        let tile = usize::try_from(TILE).expect("8 fits usize");
+        let groups_x = as_u32(rows.div_ceil(tile))?;
+        let groups_y = as_u32(cols.div_ceil(tile))?;
+        self.kernel.device.info.admit(&CapacityRequirements {
+            workgroup_count: [groups_x, groups_y, 1],
+            storage_range: lhs_bytes.max(rhs_bytes).max(output_bytes),
+            ..CapacityRequirements::default()
+        })?;
+        let lhs_buf = GpuBuffer::new(&self.kernel.device, f32_bytes(lhs))?;
+        let rhs_buf = GpuBuffer::new(&self.kernel.device, f32_bytes(rhs))?;
+        let out_buf = GpuBuffer::resident_zeroed(Arc::clone(&self.kernel.device), output_byte_len)?;
+        let shape_buf = GpuBuffer::new(&self.kernel.device, &dims_bytes)?;
+        let bytes = self.kernel.dispatch(
+            &[&lhs_buf, &rhs_buf, &out_buf, &shape_buf],
+            [
+                lhs_bytes,
+                rhs_bytes,
+                output_bytes,
+                as_u64(dims_bytes.len())?,
+            ],
+            2,
+            output_byte_len,
+            [groups_x, groups_y, 1],
+        )?;
         Ok(f32_from_bytes(&bytes))
     }
 }

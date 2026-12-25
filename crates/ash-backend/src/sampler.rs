@@ -99,8 +99,8 @@ impl DdimStep {
         .iter()
         .flat_map(|word| word.to_le_bytes())
         .collect::<Vec<u8>>();
-        let latent_buf = GpuBuffer::new(&self.kernel.device, &f32_bytes(latent))?;
-        let prediction_buf = GpuBuffer::new(&self.kernel.device, &f32_bytes(prediction))?;
+        let latent_buf = GpuBuffer::new(&self.kernel.device, f32_bytes(latent))?;
+        let prediction_buf = GpuBuffer::new(&self.kernel.device, f32_bytes(prediction))?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
         let params_buf = GpuBuffer::new(&self.kernel.device, &params)?;
         let result = self.kernel.dispatch(

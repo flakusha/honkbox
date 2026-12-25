@@ -75,8 +75,8 @@ impl LayerNorm {
         })?;
 
         let affine: Vec<f32> = gamma.iter().zip(beta).flat_map(|(g, b)| [*g, *b]).collect();
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(values))?;
-        let affine_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&affine))?;
+        let input = GpuBuffer::new(&self.kernel.device, f32_bytes(values))?;
+        let affine_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(&affine))?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
         let shape = GpuBuffer::new(
             &self.kernel.device,

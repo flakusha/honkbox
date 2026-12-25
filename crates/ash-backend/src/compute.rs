@@ -19,6 +19,8 @@ const ELEMENTWISE_LOCAL_SIZE: u32 = 64;
 pub(crate) static ELEMENTWISE_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/elementwise_add.spv"));
 pub(crate) static MATMUL_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul.spv"));
+pub(crate) static MATMUL_NT_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/matmul_nt.spv"));
 pub(crate) static MATMUL_Q8_0_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/matmul_q8_0.spv"));
 #[cfg(feature = "shader-q4k")]
@@ -96,8 +98,8 @@ pub(crate) fn spirv_words(bytes: &[u8]) -> Vec<u32> {
     words
 }
 
-pub(crate) fn f32_bytes(values: &[f32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+pub(crate) fn f32_bytes(values: &[f32]) -> &[u8] {
+    crate::raw::f32_as_bytes(values)
 }
 
 /// Decode a GPU output buffer into f32 values.
@@ -470,8 +472,8 @@ impl ElementwiseAdd {
             ..CapacityRequirements::default()
         })?;
 
-        let left = GpuBuffer::new(&self.kernel.device, &f32_bytes(lhs))?;
-        let right = GpuBuffer::new(&self.kernel.device, &f32_bytes(rhs))?;
+        let left = GpuBuffer::new(&self.kernel.device, f32_bytes(lhs))?;
+        let right = GpuBuffer::new(&self.kernel.device, f32_bytes(rhs))?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; byte_len])?;
         let length = GpuBuffer::new(&self.kernel.device, &count.to_le_bytes())?;
         let bytes = self.kernel.dispatch(

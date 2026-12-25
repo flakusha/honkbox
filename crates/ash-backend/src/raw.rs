@@ -427,6 +427,18 @@ pub fn bind_buffer_memory(
         .map_err(|res| VkError::device("vkBindBufferMemory", res))
 }
 
+/// View a native-endian f32 slice as bytes without allocating or copying.
+///
+/// The GPU shaders read little-endian f32 storage words; all supported targets
+/// are little-endian, and `f32` has no padding or invalid byte patterns.
+#[must_use]
+pub fn f32_as_bytes(values: &[f32]) -> &[u8] {
+    // SAFETY: `f32` is 4-byte aligned with size 4 and no padding, so any
+    // `values.len() * 4` bytes starting at `values.as_ptr()` are initialized
+    // and valid for the lifetime of `values` (alignment 1 for `u8`).
+    unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), size_of_val(values)) }
+}
+
 /// Copy host bytes into a mapped host-visible allocation.
 pub fn write_host_memory(
     device: &Device,

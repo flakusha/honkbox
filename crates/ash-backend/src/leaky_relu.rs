@@ -46,7 +46,7 @@ impl LeakyRelu {
             ..CapacityRequirements::default()
         })?;
 
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(values))?;
+        let input = GpuBuffer::new(&self.kernel.device, f32_bytes(values))?;
         let spare = GpuBuffer::new(&self.kernel.device, &[0u8; 4])?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
         let shape = GpuBuffer::new(&self.kernel.device, &count.to_le_bytes())?;

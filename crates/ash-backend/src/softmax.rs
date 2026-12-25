@@ -63,7 +63,7 @@ impl Softmax {
             ..CapacityRequirements::default()
         })?;
 
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(values))?;
+        let input = GpuBuffer::new(&self.kernel.device, f32_bytes(values))?;
         let scale = GpuBuffer::new(&self.kernel.device, &scale.to_bits().to_le_bytes())?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
         let shape = GpuBuffer::new(

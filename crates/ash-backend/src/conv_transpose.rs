@@ -136,8 +136,8 @@ impl ConvTranspose2d {
         let mut params = Vec::with_capacity(weight_len + bias.len());
         params.extend_from_slice(weights);
         params.extend_from_slice(bias);
-        let input_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(input))?;
-        let param_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&params))?;
+        let input_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(input))?;
+        let param_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(&params))?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; out_len * size_of::<f32>()])?;
         let shape_buffer = GpuBuffer::new(
             &self.kernel.device,

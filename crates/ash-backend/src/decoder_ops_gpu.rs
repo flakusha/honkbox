@@ -443,8 +443,8 @@ impl RmsNorm {
         let gain_buffer = &scratch.aux.as_ref().expect("ensured").buf;
         let output = &scratch.output.as_ref().expect("ensured").buf;
         let params = &scratch.shape.as_ref().expect("ensured").buf;
-        input.write(&f32_bytes(values))?;
-        gain_buffer.write(&f32_bytes(gain))?;
+        input.write(f32_bytes(values))?;
+        gain_buffer.write(f32_bytes(gain))?;
         params.write(&shape)?;
         let result = self.kernel.dispatch(
             &[input, gain_buffer, output, params],
@@ -504,8 +504,8 @@ impl Rope {
             groups,
             [bytes, trig_bytes, bytes, shape.len()],
         )?;
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(values))?;
-        let trig_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&trig))?;
+        let input = GpuBuffer::new(&self.kernel.device, f32_bytes(values))?;
+        let trig_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(&trig))?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
         let params = GpuBuffer::new(&self.kernel.device, &shape)?;
         let result = self.kernel.dispatch(
@@ -576,8 +576,8 @@ impl SwiGlu {
         let up_buffer = &scratch.aux.as_ref().expect("ensured").buf;
         let output = &scratch.output.as_ref().expect("ensured").buf;
         let params = &scratch.shape.as_ref().expect("ensured").buf;
-        gate_buffer.write(&f32_bytes(gate))?;
-        up_buffer.write(&f32_bytes(up))?;
+        gate_buffer.write(f32_bytes(gate))?;
+        up_buffer.write(f32_bytes(up))?;
         params.write(&shape)?;
         let result = self.kernel.dispatch(
             &[gate_buffer, up_buffer, output, params],
@@ -631,8 +631,8 @@ impl ShortConv {
             groups,
             [bytes, weight_bytes, bytes, shape.len()],
         )?;
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(values))?;
-        let weight_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(weights))?;
+        let input = GpuBuffer::new(&self.kernel.device, f32_bytes(values))?;
+        let weight_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(weights))?;
         let output = GpuBuffer::new(&self.kernel.device, &vec![0u8; bytes])?;
         let params = GpuBuffer::new(&self.kernel.device, &shape)?;
         let result = self.kernel.dispatch(
@@ -716,9 +716,9 @@ impl GdnScan {
             groups,
             [value_bytes, scalar_bytes, workspace_bytes, param_bytes],
         )?;
-        let input = GpuBuffer::new(&self.kernel.device, &f32_bytes(&values))?;
-        let scalar_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&scalars))?;
-        let workspace_buffer = GpuBuffer::new(&self.kernel.device, &f32_bytes(&workspace))?;
+        let input = GpuBuffer::new(&self.kernel.device, f32_bytes(&values))?;
+        let scalar_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(&scalars))?;
+        let workspace_buffer = GpuBuffer::new(&self.kernel.device, f32_bytes(&workspace))?;
         let param_buffer = GpuBuffer::new(
             &self.kernel.device,
             &params

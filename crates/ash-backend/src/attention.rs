@@ -350,7 +350,7 @@ impl ResidentKv {
         let offset = float_offset
             .checked_mul(size_of::<f32>())
             .ok_or_else(|| VkError::Device("masked attention: buffer too large".into()))?;
-        self.buffer()?.write_at(offset, &bytes)?;
+        self.buffer()?.write_at(offset, bytes)?;
         let uploaded = u64::try_from(bytes.len())
             .map_err(|_| VkError::Device("masked attention: buffer too large".into()))?;
         self.uploaded = self.uploaded.saturating_add(uploaded);
@@ -720,8 +720,8 @@ impl MaskedAttention {
             size(output_bytes)?,
             size(params_bytes.len())?,
         ];
-        let packed_buffer = GpuBuffer::new(&self.kernel.device, &packed_bytes)?;
-        let mask_buffer = GpuBuffer::new(&self.kernel.device, &mask_bytes)?;
+        let packed_buffer = GpuBuffer::new(&self.kernel.device, packed_bytes)?;
+        let mask_buffer = GpuBuffer::new(&self.kernel.device, mask_bytes)?;
         let output_buffer = GpuBuffer::new(&self.kernel.device, &vec![0_u8; output_bytes])?;
         let params_buffer = GpuBuffer::new(&self.kernel.device, &params_bytes)?;
         let result = self.kernel.dispatch(
@@ -814,7 +814,7 @@ impl MaskedAttention {
             size(output_bytes)?,
             size(params_bytes.len())?,
         ];
-        let query_mask_buffer = GpuBuffer::new(&self.half_kernel.device, &query_mask_bytes)?;
+        let query_mask_buffer = GpuBuffer::new(&self.half_kernel.device, query_mask_bytes)?;
         let word_buffer = GpuBuffer::new(&self.half_kernel.device, &word_bytes)?;
         let output_buffer = GpuBuffer::new(&self.half_kernel.device, &vec![0_u8; output_bytes])?;
         let params_buffer = GpuBuffer::new(&self.half_kernel.device, &params_bytes)?;
@@ -917,7 +917,7 @@ impl MaskedAttention {
             size(output_bytes)?,
             size(params_bytes.len())?,
         ];
-        let query_mask_buffer = GpuBuffer::new(&self.q8_kernel.device, &query_mask_bytes)?;
+        let query_mask_buffer = GpuBuffer::new(&self.q8_kernel.device, query_mask_bytes)?;
         let block_buffer = GpuBuffer::new(&self.q8_kernel.device, &blocks)?;
         let output_buffer = GpuBuffer::new(&self.q8_kernel.device, &vec![0_u8; output_bytes])?;
         let params_buffer = GpuBuffer::new(&self.q8_kernel.device, &params_bytes)?;
@@ -1041,7 +1041,7 @@ impl MaskedAttention {
             size(output_bytes)?,
             size(params_bytes.len())?,
         ];
-        let mask_buffer = GpuBuffer::new(&self.kernel.device, &mask_bytes)?;
+        let mask_buffer = GpuBuffer::new(&self.kernel.device, mask_bytes)?;
         let output_buffer = GpuBuffer::new(&self.kernel.device, &vec![0_u8; output_bytes])?;
         let params_buffer = GpuBuffer::new(&self.kernel.device, &params_bytes)?;
         let result = self.kernel.dispatch(
@@ -1260,7 +1260,7 @@ impl MaskedAttention {
             size(output_bytes)?,
             size(params_bytes.len())?,
         ];
-        let query_mask_buffer = GpuBuffer::new(&kernel.device, &query_mask_bytes)?;
+        let query_mask_buffer = GpuBuffer::new(&kernel.device, query_mask_bytes)?;
         let output_buffer = GpuBuffer::new(&kernel.device, &vec![0_u8; output_bytes])?;
         let params_buffer = GpuBuffer::new(&kernel.device, &params_bytes)?;
         let result = kernel.dispatch(

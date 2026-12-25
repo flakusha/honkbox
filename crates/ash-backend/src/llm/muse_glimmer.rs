@@ -28,7 +28,7 @@ use crate::checkpoint::{
 use crate::decoder_ops_gpu::{RmsNorm, SwiGlu};
 use crate::llm::qwen35::loader::{Qwen35Tokenizer, read_tokenizer};
 use crate::llm::state::check_cancel;
-use crate::matmul::MatMul;
+use crate::matmul::MatMulNt;
 use honkbox_llm_worker::{LlmError, RequestCancel};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -214,7 +214,7 @@ fn vector(path: &Path, map: &GgufMap, name: &str, len: usize) -> Result<Vec<f32>
         .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
 }
 
-/// `[in, out]` GGUF projection (`ne = [in, out]`) into row-major `[in, out]`.
+/// `[out, in]` GGUF projection decoded in file order for [`MatMulNt`].
 fn matrix(
     path: &Path,
     map: &GgufMap,
@@ -228,15 +228,8 @@ fn matrix(
     let bytes = map
         .read_tensor(path, name)
         .map_err(|error| load_error(path, format!("tensor '{name}' read failed: {error}")))?;
-    let file = decode_gguf_tensor(&bytes, entry)
-        .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))?;
-    let mut out = vec![0.0_f32; file.len()];
-    for row in 0..output {
-        for column in 0..input {
-            out[column * output + row] = file[row * input + column];
-        }
-    }
-    Ok(out)
+    decode_gguf_tensor(&bytes, entry)
+        .map_err(|error| load_error(path, format!("tensor '{name}' decode failed: {error}")))
 }
 
 fn metadata_prefix(map: &GgufMap) -> Result<&'static str, LlmError> {
@@ -618,7 +611,7 @@ impl MuseGlimmerState {
 /// Device-bound primitives for one Muse Glimmer session.
 pub struct MuseGlimmerOps<'a> {
     /// Dense projection kernel (all projections dispatch here).
-    pub matmul: &'a MatMul,
+    pub matmul: &'a MatMulNt,
     /// Device RMSNorm/QK-norm pipeline.
     pub rms_norm: &'a RmsNorm,
     /// Device SwiGLU pipeline.
@@ -715,6 +708,10 @@ fn attend(q: &[f32], layer: &LayerKv, geometry: &MuseGlimmerGeometry) -> Vec<f32
     out
 }
 
+// ponytail: split the 5.4 GiB f32 lm head into <1 GiB rhs slices to stay
+// under Vulkan maxStorageBufferRange (4 GiB on RX 7900 XTX).
+const HEAD_COLS_PER_CHUNK: usize = 32_768;
+
 /// Decode `tokens` into `state` and return the final token's logits.
 ///
 /// Every dense projection, norm and SwiGLU runs on the bound Vulkan device; a
@@ -779,7 +776,12 @@ pub fn decode_tokens(
             cur = down.iter().zip(&ffn_inp).map(|(&a, &b)| a + b).collect();
         }
         let normalized = norm(ops, &cur, &model.output_norm, g.rms_eps)?;
-        logits = project(ops, &normalized, &model.output_head, g.hidden, g.vocab)?;
+        logits = Vec::with_capacity(g.vocab);
+        for start in (0..g.vocab).step_by(HEAD_COLS_PER_CHUNK) {
+            let end = (start + HEAD_COLS_PER_CHUNK).min(g.vocab);
+            let rhs = &model.output_head[start * g.hidden..end * g.hidden];
+            logits.extend(project(ops, &normalized, rhs, g.hidden, end - start)?);
+        }
         let cap = g.final_logit_softcapping;
         for value in &mut logits {
             *value = cap * (*value * g.logit_scale / cap).tanh();
