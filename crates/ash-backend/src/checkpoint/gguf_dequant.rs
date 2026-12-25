@@ -407,13 +407,13 @@ fn ue4m3_to_f32_half(byte: u8) -> f32 {
         return 0.0;
     }
     let exp = u32::from(byte >> 3);
-    let man = u32::from(byte & 0x7);
+    let man = byte & 0x7;
     if exp == 0 {
         // man * 2^-9 * 0.5 = man * 2^-10 (exact binary power).
         f32::from(man) * (1.0 / 1024.0)
     } else {
         // (1 + man/8) * 2^(exp - 8), encoded as a normal f32.
-        f32::from_bits((119 + exp) << 23 | man << 20)
+        f32::from_bits((119 + exp) << 23 | u32::from(man) << 20)
     }
 }
 
@@ -719,7 +719,7 @@ fn decode_iq4_xs(bytes: &[u8], elements: usize, name: &str) -> io::Result<Vec<f3
 /// match both decoders dispatch through; this list is pinned against it by
 /// test so the server support verdict can read coverage from one place.
 pub const SUPPORTED_GGML_DTYPES: &[u32] = &[
-    0, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 17, 18, 20, 23, 30, 39,
+    0, 1, 2, 3, 6, 7, 8, 10, 11, 12, 13, 14, 17, 18, 20, 23, 30, 39, 40,
 ];
 
 /// Values and payload bytes in one quant block of `dtype`, when a row of it
@@ -775,11 +775,36 @@ fn block_decoder(dtype: u32) -> Option<TensorDecoder> {
         _ => return None,
     })
 }
+
+/// Whole-block row decoders shared by [`decode_gguf_tensor`] and [`decode_gguf_row`].
+fn decode_block_tensor_row(
+    dtype: u32,
+    bytes: &[u8],
+    elements: usize,
+    name: &str,
+) -> Option<io::Result<Vec<f32>>> {
+    Some(match dtype {
+        2 => decode_q4_0(bytes, elements, name),
+        6 => decode_q5_0(bytes, elements, name),
+        7 => decode_q5_1(bytes, elements, name),
+        8 => decode_q8_0(bytes, elements, name),
+        10 => decode_q2_k(bytes, elements, name),
+        11 => decode_q3_k(bytes, elements, name),
+        12 => decode_q4_k(bytes, elements, name),
+        13 => decode_q5_k(bytes, elements, name),
+        14 => decode_q6_k(bytes, elements, name),
+        17 => decode_iq2_xs(bytes, elements, name),
+        18 => decode_iq3_xxs(bytes, elements, name),
+        39 => decode_mxfp4(bytes, elements, name),
+        40 => decode_nvfp4(bytes, elements, name),
+        _ => return None,
+    })
+}
 /// Decode one row of `out.len()` values from a tensor payload slice.
 ///
 /// Row-level counterpart of [`decode_gguf_tensor`] for sparse readers that
 /// never hold a whole tensor: every dtype [`row_block`] admits (F32, F16,
-/// BF16, the `Q*`/`IQ*` block formats and `MXFP4`) is supported; any other
+/// BF16, the `Q*`/`IQ*` block formats, `MXFP4` and `NVFP4`) is supported; any other
 /// dtype is a named error, never a silent fallback.
 pub fn decode_gguf_row(dtype: u32, bytes: &[u8], out: &mut [f32]) -> io::Result<()> {
     let (values_per_block, bytes_per_block) = row_block(dtype).ok_or_else(|| {
@@ -800,34 +825,8 @@ pub fn decode_gguf_row(dtype: u32, bytes: &[u8], out: &mut [f32]) -> io::Result<
             bytes.len()
         )));
     }
-    if matches!(dtype, 2 | 6 | 7) {
-        let decoded = match dtype {
-            2 => decode_q4_0(bytes, out.len(), "row")?,
-            6 => decode_q5_0(bytes, out.len(), "row")?,
-            _ => decode_q5_1(bytes, out.len(), "row")?,
-        };
-        out.copy_from_slice(&decoded);
-        return Ok(());
-    }
-    if matches!(dtype, 8 | 10 | 11 | 12 | 13 | 14) {
-        let decoded = match dtype {
-            8 => decode_q8_0(bytes, out.len(), "row")?,
-            10 => decode_q2_k(bytes, out.len(), "row")?,
-            11 => decode_q3_k(bytes, out.len(), "row")?,
-            12 => decode_q4_k(bytes, out.len(), "row")?,
-            13 => decode_q5_k(bytes, out.len(), "row")?,
-            _ => decode_q6_k(bytes, out.len(), "row")?,
-        };
-        out.copy_from_slice(&decoded);
-        return Ok(());
-    }
-    if matches!(dtype, 17 | 18 | 39) {
-        let decoded = match dtype {
-            17 => decode_iq2_xs(bytes, out.len(), "row")?,
-            18 => decode_iq3_xxs(bytes, out.len(), "row")?,
-            _ => decode_mxfp4(bytes, out.len(), "row")?,
-        };
-        out.copy_from_slice(&decoded);
+    if let Some(decoded) = decode_block_tensor_row(dtype, bytes, out.len(), "row") {
+        out.copy_from_slice(&decoded?);
         return Ok(());
     }
     if dtype == 20 {
