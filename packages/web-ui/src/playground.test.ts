@@ -156,7 +156,7 @@ describe("backendCards", () => {
         }],
       },
     });
-    const card = backendCards(caps).find((card) => card.id === "llm");
+    const card = backendCards(caps).find((entry) => entry.id === "llm");
     expect(card?.enabled).toBe(false);
     expect(card?.reason).toContain("ash-llm active");
     expect(card?.reason).not.toContain("chat routes not advertised");
